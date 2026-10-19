@@ -1,0 +1,69 @@
+Data:
+  # Basics
+  log_dir: '/home/ilay.kamai/work/MultiDESA/logs/gaia'
+  exp_name: 'gaia'
+  model_name: "SpectralViT"  # Change to SpectralViT, DualAxisTransformer, etc.
+  # Data
+  dataset: "SpectraDataset"
+  data_dir: '/home/ilay.kamai/work/gaia/hdf5_consolidated'
+  spectra_dir: ''
+  batch_size: 2048
+  num_epochs: 1000
+  max_len: 340
+  seq_len: 340
+  continuum_norm: False  
+  prediction_labels: ['TEFF']
+  use_meta: False
+  isotropy_max_iter: 10
+  meta_labels: ['snr']
+  target_norm: 'none'
+  load_checkpoint: True
+  masked_transform: False
+  ssl_weight: 0.5
+  postprocess_dir: ''
+  approach: "unimodal"
+  only_main_seq: False
+  mode: "inference"
+  checkpoint_path: '/home/ilay.kamai/work/MultiDESA/logs/gaia/2026-03-08-00-00/gaia_SpectralViT.pth'
+
+SpectralViT:
+  # Architecture parameters
+  in_channels: 1
+  seq_len: 340
+  patch_size: 10
+  num_layers: 12
+  activation: "silu"
+  
+  # Output parameters
+  output_dim: 1
+  num_quantiles: 5
+  
+  # Optional parameters
+  dropout_p: 0.1
+  load_checkpoint: True
+  checkpoint_path: "/home/ilay.kamai/work/MultiDESA/logs/gaia/2026-03-08-00-00/gaia_SpectralViT.pth"
+  
+  # Additional ViT-specific parameters
+  mlp_ratio: 4
+  qkv_bias: True
+
+Conformer:
+  encoder: ["mhsa_pro", "conv", "ffn"]
+  timeshift: false
+  num_layers: 12
+  encoder_dim: 512
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.1
+  norm: "postnorm"
+  deepnorm: True
+
+Optimization:
+  max_lr:  1e-4
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 1000
+  momentum: 0.95
+  nesterov: true
+  optimizer: "adamw"
+  quantiles: [0.1,0.25,0.5,0.75,0.9]

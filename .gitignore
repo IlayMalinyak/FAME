@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.npz
+*.npy
+*.parquet
+*.pt
+*.pth
+*.png
+*.pdf
+logs/
+multimodal_alignment/logs/
+multimodal_alignment/plots/
+multimodal_alignment/splits/

@@ -1,0 +1,117 @@
+training:
+  lr: 0.0001
+  final_lr: 1.0e-05
+  weight_decay: 0.0001
+  warmup_steps: 1000
+  batch_size: 256
+  max_epochs: 200
+  early_stopping_patience: 60
+  early_stop_metric: total
+  checkpoint_every_steps: 5000
+  max_wallclock_hours: 96
+  precision: bf16
+  num_workers: 8
+  log_every_steps: 50
+  seed: 1
+  anchor: gaia_source_id
+  master_path: /home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet
+  splits_dir: /home/ilay.kamai/work/MultiDESA/multimodal_alignment/splits
+  cache_root: /home/ilay.kamai/work/MultiLLM/data/encoder_cache
+  log_dir: /home/ilay.kamai/work/MultiDESA/multimodal_alignment/logs
+  subsample_size: null
+  subsample_seed: 42
+  modalities:
+  - kepler_lc
+  - lamost
+  - apogee
+  - tess_lc
+  - gaia
+  - galah
+  cache_dirs:
+    kepler_lc: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/kepler_activity_v2_newprot_0286f8d1f0fa
+    lamost: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/lamost_full_ec1c9b3b2bef
+    apogee: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/apogee_full_69305c216b01
+    tess_lc: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/tess_faithful_3labels_full_estop_7884537a1628
+    gaia: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/gaia_full_678c76be68f3
+    galah: /home/ilay.kamai/work/MultiLLM/data/encoder_cache/galah_abund_full_7956e1b6ff32
+  abundance_labels_path: /home/ilay.kamai/work/MultiDESA/multimodal_alignment/labeled_datasets/abundance_dataset_v2.parquet
+  prot_labels_path: /home/ilay.kamai/work/MultiDESA/logs/kepler/catalog_activity_v2_ms_windowed/rotation_catalog_master.parquet
+  prot_labels_col: adopted_Prot
+  prot_labels_ci_col: CI80_rel
+  prot_labels_max_ci: 0.4
+  aux_enabled: true
+  aux_stats_path: /home/ilay.kamai/work/MultiDESA/multimodal_alignment/labeled_datasets/aux_stats.npz
+  mode: aligned_min1
+  subset_spec:
+    size: 300000
+    uni_frac: 0.5
+    seed: 42
+    val_frac: 0.03
+    split_seed: 1
+  recon:
+    enabled: true
+    mode: single_pass
+    mask_ratio: 0.6
+    lambda: 1.0
+    hidden: 256
+alignment:
+  d_shared: 64
+  d_res: 192
+  hidden_dim: 512
+  n_layers: 2
+  dropout: 0.1
+  vicreg_invariance: 25.0
+  vicreg_variance: 25.0
+  vicreg_covariance: 1.0
+  vicreg_cross_stream: 0.0
+  pair_weighting: inverse_sqrt
+  residual_per_modality_norm: true
+  vicreg_smoothness: 1.0
+  smoothness_k: 8
+  smoothness_ref_labels:
+  - teff
+  - logg
+  modality_specific_targets:
+    kepler_lc:
+    - Prot
+    - kmag_abs
+    lamost:
+    - teff
+    - feh
+    apogee:
+    - teff
+    - feh
+    tess_lc:
+    - log_Prot
+    gaia:
+    - teff
+    galah:
+    - teff
+    - feh
+    - mg_fe_galah
+    - si_fe_galah
+    - ca_fe_galah
+    - ti_fe_galah
+    - na_fe_galah
+    - al_fe_galah
+    - mn_fe_galah
+    - ni_fe_galah
+    - cr_fe_galah
+    - ba_fe_galah
+    - y_fe_galah
+latent_backbone:
+  d_model: 256
+  L_mod: 2
+  K: 8
+  d_lat: 32
+  L_enc: 2
+  L_dec: 1
+  n_heads_enc: 4
+  n_heads_dec: 4
+  mlp_ratio: 4.0
+  attn_dropout: 0.1
+  mlp_dropout: 0.1
+  aux_dim: 13
+  L_self: 2
+  n_heads_self: 4
+  fixed_decoder_queries: true

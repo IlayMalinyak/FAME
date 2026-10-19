@@ -1,0 +1,11 @@
+cluster/encode_full.sbatch
+cluster/encode_gaia_full.sbatch
+cluster/encode_kepler_activity_v2_aircc.sbatch
+cluster/encode_tess_faithful_3labels_full_estop_aircc.sbatch
+scripts/adopt_kepler_activity_v2_features.py
+scripts/adopt_kepler_features_generic.py
+src/__init__.py
+src/data/__init__.py
+src/data/encode.py
+src/data/encoder_cache.py
+src/data/master_crossmatch.py

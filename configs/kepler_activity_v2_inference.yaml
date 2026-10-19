@@ -1,0 +1,182 @@
+Data:
+  # Inference-only config for the 2026-05-12-14-24 activity-v2 checkpoint.
+  # Best val_loss (0.00593) was at ep 173; .pth was last written 2026-05-12 06:12
+  # while training was still running (now ~ep 253). We snapshot the .pth to
+  # *_best.pth so this run can't read a mid-write file.
+  # prot_transform='bounds' is the default and matches the v2 training config
+  # (see kepler_activity_v2.md: "BOUNDS, not log10 -- isolates the proxy-design
+  # effect from the log-prot question"). Targets/preds stay in BOUNDS scale.
+  log_dir: '/home/ilay.kamai/work/MultiDESA/logs/kepler'
+  exp_name: 'kepler_dualformer_dualvar_no_cov_activity_v2_infer'
+  model_name: "DoubleInputRegressor"
+  dataset: "LightCurveDataset"
+  data_dir: '/home/ilay.kamai/work/lightPred/data'
+  npy_path: '/home/ilay.kamai/work/lightPred/data/raw_npy'
+  batch_size: 64
+  num_workers: 10
+  num_epochs: 0
+  seq_len: 21600
+  acf_length: 0
+  use_acf: True
+  use_fft: True
+  use_lombscargle: True
+  max_freq: 2.0
+  dims: 6
+  max_std: 46307
+  # Activity proxies: same catalog as training. Inference must reproduce the
+  # exact channel layout the model was trained on.
+  use_activity_proxy: True
+  activity_proxy_catalog_path: '/home/ilay.kamai/work/MultiDESA/logs/kepler/catalog/kepler_catalog_full.csv'
+  activity_proxy_long_n_prot: 6.0
+  activity_proxy_long_stride_in_prot: 1.0
+  activity_proxy_long_days: 90.0
+  activity_proxy_long_stride_days: 9.0
+  activity_proxy_long_max_seq_fraction: 0.5
+  activity_proxy_mid_n_prot: 1.0
+  activity_proxy_mid_stride_in_prot: 1.0
+  activity_proxy_mid_detrend_points: 10
+  activity_proxy_default_prot_days: 15.0
+  activity_proxy_prot_key: 'Prot_window'
+  forecast_length: 0
+  crop_type: 'random'
+  prediction_labels: ['Prot', 'logg', 'kmag_abs']
+  meta_labels: ['Prot_ci_width']
+  use_meta: True
+  preprocess_type: 'DESA'
+  cls_idx: None
+  target_norm: 'none'
+  masked_transform: False
+  ssl_weight: 0.5
+  ssl_method: 'dualformer'
+  lambda_inv: 1
+  lambda_var: 1
+  lambda_cov: 0
+  pair_with_neighbors: False
+  neighbor_pair_columns: ['Teff', 'logg', 'FeH']
+  neighbor_pair_metric: 'euclidean'
+  neighbor_pair_normalize: true
+  postprocess_dir: ''
+  approach: "unimodal"
+  mode: "inference"
+  load_checkpoint: True
+  checkpoint_path: '/home/ilay.kamai/work/MultiDESA/logs/kepler/2026-05-12-14-24/kepler_dualformer_dualvar_no_cov_activity_v2_DoubleInputRegressor_best.pth'
+  prot_transform: 'bounds'
+  precision: 'bf16'
+
+DoubleInputRegressor:
+  encoder_only: True
+  stacked_input: True
+  in_channels: 6
+  load_checkpoint: True
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.3
+  checkpoint_path: '/home/ilay.kamai/work/MultiDESA/logs/kepler/2026-05-12-14-24/kepler_dualformer_dualvar_no_cov_activity_v2_DoubleInputRegressor_best.pth'
+  num_cls: 0
+  acf_length: 0
+  acf_decoder_dims: [512, 256, 128]
+  projector_dim: 1024
+  feature_dim: 1024
+
+MultiEncoder:
+  num_quantiles: 5
+  dropout_p: 0.3
+  checkpoint_path: ''
+  num_cls: 8
+  acf_length: 0
+  seq_len: 21600
+  backbone: 'cnn'
+  in_channels: 1
+  num_layers: 6
+  stride: 1
+  encoder_dims: [32,64,128,256,512]
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 3
+  beta: 1
+  activation: "silu"
+  load_checkpoint: False
+  checkpoint_path: ''
+  sine_w0: 1.0
+  avg_output: True
+
+DualFormerLC:
+  embed_dim: 512
+  num_layers: 6
+  num_heads: 8
+  ffn_dim: 2048
+  dropout: 0.1
+  attention_dropout: 0.1
+  pooling: 'mean'
+  use_cls_token: false
+  activation: 'gelu'
+  use_positional_encoding: true
+  attention_type: 'cross'
+  output_dim: 3
+  num_quantiles: 5
+  predict_both_views: true
+  backbone_dim: 1024
+  use_meta: true
+  num_cls: 0
+  load_checkpoint: false
+  checkpoint_path: ''
+
+CNNEncoder:
+  in_channels: 2
+  num_layers: 6
+  stride: 1
+  encoder_dims: [32,64,128,256,512,1024]
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 2
+  beta: 1
+  activation: "silu"
+  load_checkpoint: False
+  sine_w0: 1.0
+  avg_output: False
+  use_skip_connection: False
+
+Conformer:
+  encoder: ["mhsa_pro"]
+  timeshift: false
+  num_layers: 1
+  encoder_dim: 1024
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: "postnorm"
+  deepnorm: True
+
+AstroConformer:
+  in_channels: 4
+  encoder: ["mhsa_pro", "conv", "ffn"]
+  timeshift: false
+  num_layers: 5
+  num_decoder_layers: 6
+  stride: 49
+  encoder_dim: 1024
+  decoder_dim: 128
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 2
+  encoder_only: True
+  avg_output: False
+  norm: "postnorm"
+  deepnorm: True
+  beta: 0.913
+  load_checkpoint: False
+  use_time_embedding: False
+  use_continuous_rope: True
+  sequence_scale: 1.0
+
+Optimization:
+  max_lr:  4e-5
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: "adamw"
+  quantiles: [0.1,0.25,0.5,0.75,0.9]
+  prediction_label_weights: [0.3, 1.0, 1.0]
