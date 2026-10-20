@@ -1,4 +1,4 @@
-"""Dual-stream backbone with shared latents (alignment v3).
+"""Dual-stream backbone with shared latents (the FAME backbone).
 
 Splits each modality's frozen encoder output ``z_i`` into two architectural
 branches:
@@ -11,12 +11,10 @@ branches:
   has the latents query the present-modality tokens; the decoder has each
   modality query the latents to read out its ``s_i``.
 
-This caps the cross-modal channel capacity at ``K × d_lat``, which is what
-v2's free self-attention failed to do. The architecture is **loss-agnostic**:
+This caps the cross-modal channel capacity at ``K × d_lat``, unlike free
+self-attention over the modality tokens. The architecture is **loss-agnostic**:
 Supervised, JEPA, VICReg all consume ``(s_i, r_i)`` via the same
 ``AlignmentOutput`` contract.
-
-Spec reference: ``specs/prompts/fixes/alignment_v3_dual_stream_latents.md``.
 """
 from __future__ import annotations
 
@@ -34,7 +32,7 @@ from torch import Tensor
 
 @dataclass
 class LatentBackboneConfig:
-    """Configuration for the dual-stream + latent backbone (v3).
+    """Configuration for the dual-stream + latent backbone.
 
     Capacity of the cross-modal channel = ``K * d_lat``. Default 4 × 32 = 128.
     """
@@ -57,23 +55,23 @@ class LatentBackboneConfig:
     d_res: int = 192
     # Per-modality input dims; keys must match modality names in the dataset.
     modality_dims: dict[str, int] = field(default_factory=dict)
-    # Aux side-channel: 0 disables (back-compat). When >0 the backbone builds
-    # a single extra projector aux_dim -> d_model and prepends an "aux" token
-    # to the encoder K/V set. The aux token does NOT pass through Branch 1
-    # (no r_aux) or the decoder (no s_aux) — it is encoder-only conditioning.
-    # See project_kinematics_aux memory for the design rationale.
+    # Aux side-channel: 0 disables. When >0 the backbone builds a single extra
+    # projector aux_dim -> d_model and prepends an "aux" token to the encoder
+    # K/V set. The aux token does NOT pass through Branch 1 (no r_aux) or the
+    # decoder (no s_aux) — it is encoder-only conditioning.
     aux_dim: int = 0
 
-    # --- astro_perceiver extensions (defaults 0 / False ⇒ v11 DualStream) ----
+    # --- Perceiver-IO options (the paper model sets L_self=2 and
+    #     fixed_decoder_queries=True) ---
     # Latent self-attention ("latent transformer"). After the cross-attention
     # encoder reads the modality tokens into the K latents, run ``L_self``
     # pre-norm self-attention blocks so the latents can mix and coordinate.
-    # 0 disables ⇒ bit-identical to the v11 backbone (no latent self-attn).
+    # 0 disables.
     L_self: int = 0
     n_heads_self: int = 4
-    # Decoder query mode. False (v11): input-conditional ``q_i = Linear(t_i)``.
-    # True (astro_perceiver / Perceiver-IO): a learned per-modality output-query
-    # array, independent of the star's inputs — all per-star signal then flows
+    # Decoder query mode. False: input-conditional ``q_i = Linear(t_i)``.
+    # True (Perceiver-IO): a learned per-modality output-query array,
+    # independent of the star's inputs — all per-star signal then flows
     # through the latents only.
     fixed_decoder_queries: bool = False
 
@@ -260,14 +258,14 @@ class DualStreamBackbone(nn.Module):
             [_EncoderBlock(cfg) for _ in range(cfg.L_enc)]
         )
         # Latent self-attention "transformer" (Perceiver-style). Empty list
-        # when cfg.L_self == 0 ⇒ bit-identical to the v11 backbone.
+        # when cfg.L_self == 0.
         self.self_attn_blocks = nn.ModuleList(
             [_LatentSelfAttnBlock(cfg) for _ in range(cfg.L_self)]
         )
         self.encoder_final_norm = nn.LayerNorm(cfg.d_lat, eps=cfg.norm_eps)
-        # Per-modality decoder query. Input-conditional (v11): q_i =
-        # Linear(token_i). Fixed (astro_perceiver): a learned per-modality
-        # output-query, independent of the star's inputs.
+        # Per-modality decoder query. Input-conditional: q_i = Linear(token_i).
+        # Fixed (Perceiver-IO): a learned per-modality output-query,
+        # independent of the star's inputs.
         if cfg.fixed_decoder_queries:
             self.decoder_query_proj = None
             self.decoder_query_embedding = nn.Parameter(
@@ -389,7 +387,7 @@ class DualStreamBackbone(nn.Module):
         for block in self.encoder_blocks:
             L = block(L, enc_kv, key_padding_mask=key_padding)
         # Latent transformer: let the K latents coordinate among themselves.
-        # No-op when self_attn_blocks is empty (v11).
+        # No-op when self_attn_blocks is empty.
         for block in self.self_attn_blocks:
             L = block(L)
         L = self.encoder_final_norm(L)                      # (B, K_lat, d_lat)
@@ -397,9 +395,10 @@ class DualStreamBackbone(nn.Module):
         # ---- Branch 2 (decode): per-modality query reads from latents ------
         # Two query modes (batched over modality seats — cross-attention
         # queries don't interact, so this equals per-modality calls):
-        #  - v11: input-conditional q_i = Linear(token_i).
-        #  - astro_perceiver: a learned per-modality output-query, independent
-        #    of the inputs (all per-star signal flows through the latents).
+        #  - input-conditional q_i = Linear(token_i).
+        #  - fixed (Perceiver-IO): a learned per-modality output-query,
+        #    independent of the inputs (all per-star signal flows through the
+        #    latents).
         if self.decoder_query_embedding is not None:
             q_all = self.decoder_query_embedding.unsqueeze(0).expand(
                 B, -1, -1).contiguous()                     # (B, K, d_lat)
@@ -422,12 +421,7 @@ class DualStreamBackbone(nn.Module):
 
 
 def remap_legacy_state_dict(state_dict: dict) -> dict:
-    """Map a pre-v9 checkpoint onto the current module layout.
-
-    Before v9 the decoder was a single ``decoder_block``; v9 made it a
-    ``decoder_blocks`` ModuleList (the ``L_dec`` knob). Pre-v9 checkpoints carry
-    ``decoder_block.*`` keys — remap them onto ``decoder_blocks.0.*`` so v6-v8
-    runs still load. A no-op on v9+ checkpoints (``decoder_blocks.`` keys do not
-    contain the ``decoder_block.`` substring)."""
+    """Map an older checkpoint layout (single ``decoder_block``) onto the
+    current ``decoder_blocks`` ModuleList. A no-op on current checkpoints."""
     return {k.replace("decoder_block.", "decoder_blocks.0."): v
             for k, v in state_dict.items()}

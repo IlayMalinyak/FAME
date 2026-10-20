@@ -41,30 +41,26 @@ class AlignmentOutput:
 
 @dataclass
 class V12Config:
-    """v12 learned-truth config — alignment-stage semi-supervised residual.
+    """Optional learned-truth (semi-supervised) residual supervision.
 
-    When AlignmentConfig.v12 is None, OptionCLoss takes the v11 path (point
-    Linear heads, MSE loss) — bit-identical to pre-v12 behavior. When set,
-    residual_probes become quantile heads (Linear(d_res, n_t * n_quantiles))
-    and v12-listed targets use the CQR + learned-truth loss branch; non-v12
-    targets use MSE on the median quantile (also bit-identical to v11 since
-    n_quantiles=1 collapses to the original Linear).
-
-    See memory/project_v12_learned_truth.md for the full design rationale.
+    Not used by the paper model (AlignmentConfig.v12 is None): the residual
+    probes are then point Linear heads with an MSE loss. When set, the probes
+    become quantile heads (Linear(d_res, n_t * n_quantiles)) and the listed
+    targets use a CQR + learned-truth loss; other targets use MSE on the
+    median quantile.
     """
     enabled: bool = False
-    # Flat list of target NAMES that get the v12 (CQR + learned-truth) loss
-    # branch. Any (modality, target) pair in modality_specific_targets where
-    # target ∈ this list uses v12; others stay on MSE-on-median.
+    # Flat list of target NAMES that get the CQR + learned-truth loss branch.
+    # Any (modality, target) pair in modality_specific_targets where target is
+    # in this list uses it; others stay on MSE-on-median.
     targets: list[str] = field(default_factory=list)
     n_quantiles: int = 3
     quantiles: list[float] = field(default_factory=lambda: [0.05, 0.5, 0.95])
     warmup_epochs: int = 30
     refresh_every: int = 10
     teacher: str = "snapshot"             # only "snapshot" implemented in phase 1
-    # Layered admission cap (overwhelm-prevention; replaces the v0
-    # `gate_quantile` width-only gate). All three apply per-(mod, target)
-    # per-refresh; the most restrictive wins.
+    # Layered admission cap (overwhelm-prevention). All three apply
+    # per-(mod, target) per-refresh; the most restrictive wins.
     # 1. Confidence ranking: only consider the top fraction of the
     #    remaining (not-yet-admitted) unlabeled pool by adjusted CQR width.
     gate_top_k_pct: float = 0.05
@@ -81,13 +77,14 @@ class V12Config:
     audit_frac: float = 0.10
     persist_admissions: bool = True       # monotonic; never evict admitted stars
     conformal_alpha: float = 0.10         # CQR target coverage = 1 - alpha
-    state_path: Optional[str] = None      # None → <log_dir>/<exp>/v12_state.pt
+    state_path: Optional[str] = None      # None → <log_dir>/<exp>/v12_state.pt (file name kept for checkpoint compatibility)
 
 
 @dataclass
 class AlignmentConfig:
     """Configuration for the alignment module."""
-    # v1 option labels: A, B, C. v2 labels: supervised, jepa, vicreg.
+    # Objective: "supervised", "jepa" or "vicreg" (legacy aliases A, B, C).
+    # The paper model uses "vicreg".
     option: str = "A"
     d_shared: int = 64
     d_res: int = 192
@@ -103,20 +100,22 @@ class AlignmentConfig:
         "apogee": 1024,
     })
 
-    # v2: shared transformer backbone (None → v1 path: per-modality MLP heads
-    # operate on raw frozen encoder output).
+    # Three architectures, selected by which of the two backbone configs is set:
+    #   * neither      -> "heads-only": per-modality MLP heads on the raw frozen
+    #                     encoder output z_i (the naive baseline).
+    #   * backbone     -> shared self-attention transformer over the modality
+    #                     tokens, then the per-modality heads on its output h_i.
+    #   * latent_backbone -> DualStreamBackbone (Perceiver-IO with shared
+    #                     latents), which produces (s_i, r_i) directly; no
+    #                     per-modality heads are built. This is the paper model.
     backbone: BackboneConfig | None = None
-    # v3: dual-stream backbone with shared latents. Mutually exclusive with
-    # backbone — when set, the module uses DualStreamBackbone which produces
-    # (s_i, r_i) directly and AlignmentModule's per-modality heads are skipped.
     latent_backbone: LatentBackboneConfig | None = None
-    # Aux side-channel injection for the pure v1 path (no backbone, no
-    # latent_backbone). When >0, the per-star aux vector is concatenated to
-    # every modality's raw encoder features before the projection heads, so a
-    # backbone-free model still sees the same gaia_aux+kinematics side info the
-    # latent backbone gets as an extra token. 0 ⇒ no injection (unchanged).
-    # Only applied on the raw-feature v1 path; the backbone/latent_backbone
-    # paths handle aux themselves and ignore this knob.
+    # Aux side-channel injection for the heads-only architecture. When >0, the
+    # per-star aux vector is concatenated to every modality's raw encoder
+    # features before the projection heads, so a backbone-free model still sees
+    # the same gaia_aux+kinematics side info the latent backbone gets as an
+    # extra token. 0 => no injection. The two backbone architectures handle aux
+    # themselves and ignore this knob.
     aux_inject_dim: int = 0
 
     # Option A: physics-anchored targets
@@ -165,17 +164,18 @@ class AlignmentConfig:
     smoothness_k: int = 8
     smoothness_ref_labels: list[str] = field(
         default_factory=lambda: ["teff", "logg", "feh"])
-    # --- density-normalised smoothness prior (alpha=1 study, 2026-08-24) ---
+    # --- smoothness graph estimator ---
     # smooth_graph:
-    #   "knn_alpha0" (default) = the shipped estimator: per-batch k-NN graph,
-    #                Gaussian weights with the median-squared-edge bandwidth,
-    #                global sum(w) normalisation. Bit-identical to before.
+    #   "knn_alpha0" (default) = per-batch k-NN graph, Gaussian weights with
+    #                the median-squared-edge bandwidth, global sum(w)
+    #                normalisation.
     #   "eps_alpha0" = fixed-bandwidth Gaussian kernel K_ab = exp(-d^2/2eps^2)
     #                truncated at 3 eps, zero diagonal, global sum(K)
     #                normalisation (un-normalised graph Laplacian).
     #   "eps_alpha1" = the same kernel divided by q_a q_b (Coifman-Lafon
     #                alpha=1), q = the precomputed sampling density under the
     #                training sampler's measure (smooth_density_path).
+    #                The paper model uses this with vicreg_measure="uniform".
     # smooth_eps: the frozen bandwidth in min-max label units (from the
     #   precompute artifact; required for the eps_* modes).
     # smooth_density_path: .npz {star_ids, q, eps} written by
@@ -191,7 +191,7 @@ class AlignmentConfig:
     smooth_eps: float = 0.0
     smooth_density_path: Optional[str] = None
     vicreg_measure: str = "sample"
-    # --- label-free smoothness controls (2026-10-08) ---
+    # --- label-free smoothness controls (ablations only, not the paper model) ---
     # smooth_graph additionally accepts:
     #   "table_alpha1"  = alpha=1 eps-kernel over FIXED non-label coordinates
     #                     read from smooth_graph_table_path (permuted-label
@@ -203,9 +203,8 @@ class AlignmentConfig:
     smooth_graph_table_path: Optional[str] = None
     smooth_latent_count: float = 10.0
 
-    # v12: alignment-stage learned-truth on residual supervision. None →
-    # pre-v12 behavior (point Linear heads, MSE residual loss). See V12Config
-    # docstring + memory/project_v12_learned_truth.md.
+    # Optional learned-truth residual supervision; None (the paper model) =
+    # point Linear heads with an MSE residual loss. See V12Config.
     v12: Optional[V12Config] = None
 
 
@@ -263,8 +262,8 @@ class AlignmentModule(nn.Module):
                 "mutually exclusive — pass at most one."
             )
 
-        # v3 path: dual-stream backbone with shared latents. Produces
-        # (s_i, r_i) directly; v1/v2 per-modality heads are not built.
+        # Latent-backbone architecture: DualStreamBackbone produces (s_i, r_i)
+        # directly, so no per-modality heads are built.
         self.latent_backbone: DualStreamBackbone | None = None
         if config.latent_backbone is not None:
             lb_cfg = config.latent_backbone
@@ -276,9 +275,9 @@ class AlignmentModule(nn.Module):
             lb_cfg.d_res = config.d_res
             self.latent_backbone = DualStreamBackbone(lb_cfg)
 
-        # v2 backbone (optional). When present, shared/residual heads operate on
-        # the post-backbone token h_i (dim d_model) instead of the raw encoder
-        # output z_i. v1 path: backbone=None, heads operate on z_i.
+        # Shared transformer backbone (optional). When present, shared/residual
+        # heads operate on the post-backbone token h_i (dim d_model) instead of
+        # the raw encoder output z_i.
         self.backbone: Backbone | None = None
         if config.backbone is not None:
             # Auto-fill modality_dims on the backbone config from the alignment
@@ -287,8 +286,7 @@ class AlignmentModule(nn.Module):
                 config.backbone.modality_dims = dict(config.modality_dims)
             self.backbone = Backbone(config.backbone)
 
-        # In the v3 path the latent backbone outputs (s_i, r_i) itself, so we
-        # do not build per-modality heads. v1 + v2 paths build them as before.
+        # The other two architectures build per-modality heads.
         if self.latent_backbone is None:
             head_input_dim = (
                 self.backbone.d_model if self.backbone is not None
@@ -303,8 +301,8 @@ class AlignmentModule(nn.Module):
             for mod_name, latent_dim in config.modality_dims.items():
                 key = mod_name.replace(".", "_")  # ModuleDict key safety
                 in_dim = head_input_dim if head_input_dim is not None else latent_dim
-                # Pure v1 path (backbone is None): widen the head input to take
-                # the concatenated aux side-channel. No-op when aux_inject_dim=0.
+                # Heads-only architecture: widen the head input to take the
+                # concatenated aux side-channel. No-op when aux_inject_dim=0.
                 if self.backbone is None and config.aux_inject_dim > 0:
                     in_dim += config.aux_inject_dim
                 self.shared_heads[key] = _build_mlp(
@@ -313,8 +311,8 @@ class AlignmentModule(nn.Module):
                 )
                 # d_res=0 (the naive single-latent baselines) means "no
                 # residual stream". Keep the head in the ModuleDict so every
-                # consumer — the forward below, the v1 backbone shim, the eval
-                # extractors — stays key-complete and returns a [B, 0] tensor,
+                # consumer — the forward below, the eval extractors — stays
+                # key-complete and returns a [B, 0] tensor,
                 # but collapse it to one Linear so the dead hidden layer does
                 # not add ~3.4M never-updated parameters to the model.
                 self.residual_heads[key] = _build_mlp(
@@ -323,9 +321,9 @@ class AlignmentModule(nn.Module):
                     config.activation, config.dropout,
                 )
 
-            # v1 Option B: per-(source, target) expansion heads g_{i->j} on the
-            # raw encoder output. v2 JEPA uses a different predictor (built into
-            # the JEPA loss module), so these are skipped when backbone is set.
+            # Heads-only JEPA ("B"): per-(source, target) expansion heads
+            # g_{i->j} on the raw encoder output. With a backbone, JEPA uses the
+            # predictor built into its loss module, so these are skipped.
             if config.option == "B" and self.backbone is None:
                 self.expansion_heads = nn.ModuleDict()
                 for src in config.modality_dims:
@@ -338,7 +336,7 @@ class AlignmentModule(nn.Module):
                             config.d_shared, tgt_dim, config.hidden_dim,
                             config.n_layers, config.activation, config.dropout,
                         )
-        # Direction selections (used by both v1 Option B and v2 JEPA):
+        # Direction selections (used by the JEPA objective):
         # Maps frozenset({src, tgt}) → selected source modality name.
         self._direction_selections: dict[frozenset[str], str] = {}
 
@@ -366,9 +364,9 @@ class AlignmentModule(nn.Module):
         residual_tokens = {}
         modality_mask = {}
 
-        # v3 path: dual-stream backbone produces (s_i, r_i) directly.
-        # v2 path: run backbone first, then heads operate on h_i.
-        # v1 path: heads operate directly on the raw frozen z_i.
+        # Latent backbone: produces (s_i, r_i) directly.
+        # Shared transformer backbone: run it first, then heads on h_i.
+        # Heads-only: heads operate directly on the raw frozen z_i.
         if self.latent_backbone is not None:
             backbone_inputs = {
                 m: latents[m] for m in self.config.modality_dims if m in latents
@@ -399,7 +397,7 @@ class AlignmentModule(nn.Module):
             backbone_masks = {m: mask[m] for m in backbone_inputs}
             head_inputs = self.backbone(backbone_inputs, backbone_masks)
         else:
-            # Pure v1 path: raw encoder features, optionally with the per-star
+            # Heads-only: raw encoder features, optionally with the per-star
             # aux vector concatenated onto every modality so a backbone-free
             # model sees the same side-channel the latent backbone gets.
             inject_aux = self.config.aux_inject_dim > 0 and aux is not None
@@ -417,7 +415,7 @@ class AlignmentModule(nn.Module):
             if mod_name not in head_inputs or mod_name not in mask:
                 continue
 
-            x = head_inputs[mod_name]   # [B, d_model] (v2) or [B, d_encoder_i] (v1)
+            x = head_inputs[mod_name]   # [B, d_model] with a backbone, else [B, d_encoder_i]
             m = mask[mod_name]          # [B] bool
 
             s = self.shared_heads[key](x)    # [B, d_shared]
