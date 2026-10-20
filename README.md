@@ -48,8 +48,7 @@ One training script per survey in `src/`, one config per encoder in
 Model code is in `nn/` (SpectralViT in `nn/spectra_models.py`, the Kepler
 DualFormer in `nn/models.py` and `nn/DualFormer/`, the TESS two-branch model in
 `nn/causal_models.py`), data loading in `dataset/`, light-curve transforms in
-`transforms/`. Provenance of every encoder is in
-`multimodal_alignment/paper/pretrained_encoders.md`.
+`transforms/`.
 
 ### 3. Encoder feature caches
 
@@ -118,24 +117,13 @@ Launcher: `cluster/train_alpha1_arm.sbatch eps_a1_uni`. Objective and model:
 - Table collectors: `analysis/collect_zi_tx_ladder.py`, `analysis/collect_binarity_ziaux.py`;
   figure collection into the paper tree: `scripts/collect_final_figs.sh`.
 
-## Documentation
+## Notes
 
-- `multimodal_alignment/paper/` maps paper sections to source notes (data,
-  encoders, ablations).
-- `paper/activity_v2_model_card.md` and `paper/models_summary.md` describe the
-  Kepler and TESS encoders.
-- `docs/alpha1_appendix_tables.md`, `docs/supervised_mdrop_results.md`,
-  `docs/alpha1_anomaly_and_flow.md` record how the appendix tables and the
-  anomaly and flow results were produced.
-
-## How this release was assembled
-
-`docs/manifest_multidesa.txt` and `docs/manifest_multillm.txt` list every file
-copied from the development repositories. The Python files are the transitive
-import closure of the entry points above, computed by
-`scripts/import_closure.py`. Two imports remain unresolved on purpose:
-`analysis.noise_floor_model` (an optional TESS noise-augmentation diagnostic
-in `src/tess_causal.py`) and `analysis.sliding_window_aggregate` (an optional
-Kepler sliding-window inference mode in `src/kepler.py`). Neither is on the
-paper's path. The vendored Chronos forecasting library is also dropped;
-`nn/lc_models.py` guards its import. The optional post-training analyses that `src/tess.py` and `src/kepler_analysis_utils.py` call (`analyze_concepts`, `analyze_svd_features`, `analyze_isotropy`) are likewise not shipped.
+Two imports are left unresolved on purpose: `analysis.noise_floor_model` (an
+optional TESS noise-augmentation diagnostic in `src/tess_causal.py`) and
+`analysis.sliding_window_aggregate` (an optional Kepler sliding-window
+inference mode in `src/kepler.py`). The optional post-training analyses that
+`src/tess.py` and `src/kepler_analysis_utils.py` call (`analyze_concepts`,
+`analyze_svd_features`, `analyze_isotropy`) are likewise not shipped. None are
+on the paper's path. The vendored Chronos forecasting library is dropped;
+`nn/lc_models.py` guards its import.
