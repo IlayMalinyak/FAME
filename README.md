@@ -4,6 +4,7 @@
 
 ![ICLR 2027](https://img.shields.io/badge/ICLR-2027-blue)
 [![HuggingFace](https://img.shields.io/badge/🤗-model-yellow)](https://huggingface.co/Ilayk/FAME)
+[![Website](https://img.shields.io/badge/project-website-blue)](https://ilaymalinyak.github.io/FAME/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 </div>
