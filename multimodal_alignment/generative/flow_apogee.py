@@ -46,16 +46,13 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from util.paths import FAME_OUT
 
 # Encoder whose latents condition the flow. MUST honour FLOW_RUN_DIR, exactly like
-# build_flow_data.py -- this was a hardcoded constant until 2026-07-23, so three
-# separate sweeps (131721-4, 132478-87, 132492-501) READ the old encoder's cond data
-# and OVERWROTE its checkpoints while their sbatch banner truthfully echoed the new
-# run dir. The banner described the sbatch's intent; the python ignored it.
+# build_flow_data.py, or a sweep reads the wrong encoder's cond data and overwrites its checkpoints.
 RUN = Path(os.environ.get(
     "FLOW_RUN_DIR",
-    "/home/ilay.kamai/work/MultiDESA/multimodal_alignment/logs/"
-    "align_astro_perceiver_total"))
+    Path(FAME_OUT) / "multimodal_alignment/logs/align_astro_perceiver_total"))
 # NPIX/PATCH are set from the data at runtime (apogee 8575 = 25*343, galah 15000 = 25*600).
 PATCH = 25
 # FLUX_SCALE is MEASURED from the train split, not hardcoded: apogee lines are shallower
@@ -409,7 +406,7 @@ def main():
     print(f"[flow] ckpt = {a.ckpt}", flush=True)
     print(f"[flow] eval = {a.eval_out}", flush=True)
     # HARD GUARD. If the caller declared an encoder, every path this process touches
-    # must live under it. A printed path that nobody checks is what let 132492-501
+    # must live under it. A printed path that nobody checks lets a job
     # train the old encoder under the new encoder's banner.
     env_run = os.environ.get("FLOW_RUN_DIR")
     if env_run:
@@ -459,7 +456,7 @@ def main():
         # mean. nanmean/nanstd, NOT mean/std: the missing rows are a ~0.2% minority, but a single
         # NaN makes the plain mean NaN, which makes (P-mu)/sd NaN for EVERY star, which nan_to_num
         # silently turns into an all-zero block -- i.e. the params arm trains as the unconditional
-        # one and quietly reports a null. That is exactly what run 103722/103723 did.
+        # one and quietly reports a null.
         mu = np.nanmean(P[tr], 0, keepdims=True)
         sd = np.nanstd(P[tr], 0, keepdims=True) + 1e-6
         PAR = np.nan_to_num((P - mu) / sd, nan=0.0).astype(np.float32)

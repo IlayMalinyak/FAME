@@ -1,0 +1,72 @@
+# Encoder-cache config (cluster/encode_caches.sbatch): configs/encoders/gaia_leakfree.yaml with the leak-free checkpoint, mode inference.
+Conformer:
+  deepnorm: true
+  dropout_p: 0.1
+  encoder:
+  - mhsa_pro
+  - conv
+  - ffn
+  encoder_dim: 512
+  kernel_size: 3
+  norm: postnorm
+  num_heads: 8
+  num_layers: 12
+  timeshift: false
+Data:
+  approach: unimodal
+  batch_size: 2048
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree/gaia/gaia_leakfree_SpectralViT.pth
+  continuum_norm: false
+  data_dir: ${FAME_DATA}/gaia/hdf5_consolidated
+  dataset: SpectraDataset
+  early_stopping: 40
+  exp_name: gaia_leakfree
+  isotropy_max_iter: 10
+  load_checkpoint: true
+  log_dir: ${FAME_OUT}/logs/gaia
+  masked_transform: false
+  max_len: 340
+  meta_labels:
+  - snr
+  mode: inference
+  model_name: SpectralViT
+  num_epochs: 1000
+  only_main_seq: false
+  postprocess_dir: ''
+  prediction_labels:
+  - TEFF
+  seq_len: 340
+  spectra_dir: ''
+  ssl_weight: 0.5
+  target_norm: none
+  train_frac: 1.0
+  train_repeat: 1
+  use_meta: false
+  val_frac: 1.0
+Optimization:
+  max_lr: 1e-4
+  momentum: 0.95
+  nesterov: true
+  optimizer: adamw
+  quantiles:
+  - 0.1
+  - 0.25
+  - 0.5
+  - 0.75
+  - 0.9
+  steps_per_epoch: 1000
+  warmup_pct: 0.15
+  weight_decay: 1e-6
+SpectralViT:
+  activation: silu
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree/gaia/gaia_leakfree_SpectralViT.pth
+  dropout_p: 0.1
+  in_channels: 1
+  load_checkpoint: true
+  mlp_ratio: 4
+  num_layers: 12
+  num_quantiles: 5
+  output_dim: 1
+  patch_size: 10
+  qkv_bias: true
+  seq_len: 340

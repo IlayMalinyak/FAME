@@ -1,13 +1,12 @@
 """Rebuild the multimodal master crossmatch dataframe with the TESS Gaia-ID fix.
 
-Regenerates /home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet
-from the survey catalogs. The stale 2026-03 master was built by an older
+Regenerates $FAME_DATA/multimodal/multimodal_df_min2.parquet
+from the survey catalogs. An earlier master was built by an older
 ``_load_tess_df`` that read ``tess_hdf5_index_enriched.csv``'s ``gaia_dr3_id``
 as float64, silently rounding ~40% of the 19-digit Gaia source_ids — the merge
 then split / mis-joined those TESS stars. ``_load_tess_df`` now reads the column
 as ``Int64`` (dataset/multimodal_dataframe.py), so a full rebuild produces
-correct TESS crossmatches. The rebuild also bakes in the cluster-migration path
-fix (/home/ilay.kamai -> /home/ilay.kamai) across every survey loader.
+correct TESS crossmatches.
 
 CPU-only (pandas / astropy). The existing master is backed up before it is
 overwritten. Run via cluster/rebuild_multimodal_master.sbatch.
@@ -20,7 +19,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-WORK = "/home/ilay.kamai/work"
+WORK = FAME_DATA
 CACHE_DIR = os.path.join(WORK, "multimodal")
 MASTER = os.path.join(CACHE_DIR, "multimodal_df_min2.parquet")
 
@@ -66,6 +65,7 @@ if not os.path.isdir(os.path.join(WORK, "galah/data/hdf5")):
           "skipped; GALAH set will be the full DR4 catalog.")
 
 from dataset.multimodal_dataframe import get_dfs
+from util.paths import FAME_DATA
 
 # Back up the stale (TESS-corrupted) master before get_dfs overwrites it.
 if os.path.exists(MASTER):

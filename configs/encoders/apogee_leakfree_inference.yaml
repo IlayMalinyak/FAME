@@ -1,0 +1,178 @@
+# Encoder-cache config (cluster/encode_caches.sbatch): configs/encoders/apogee_leakfree.yaml with the leak-free checkpoint, mode inference.
+Data:
+  log_dir: ${FAME_OUT}/logs/apogee_leakfree
+  exp_name: apogee_leakfree
+  model_name: SpectralViT
+  dataset: SpectraDataset
+  data_dir: ${FAME_DATA}/apogee/data
+  spectra_dir: ''
+  batch_size: 16
+  num_epochs: 1000
+  max_len: 8576
+  seq_len: 8576
+  continuum_norm: true
+  prediction_labels:
+  - TEFF
+  - LOGG
+  - FE_H
+  use_meta: false
+  meta_labels:
+  - GLON
+  - GLAT
+  - J
+  - H
+  - K
+  - SNR_norm
+  target_norm: none
+  load_checkpoint: true
+  masked_transform: false
+  ssl_weight: 0.5
+  postprocess_dir: /data/MultiDESA/logs/apogee/2025-08-02/
+  approach: unimodal
+  only_main_seq: false
+  mode: inference
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree/apogee/apogee_leakfree_SpectralViT.pth
+AstroEncoderDecoder:
+  in_channels: 1
+  encoder:
+  - mhsa_pro
+  - conv
+  - mhsa_pro
+  decoder:
+  - mhsa_decoder
+  - conv
+  - mhsa_decoder
+  timeshift: false
+  num_layers: 6
+  num_decoder_layers: 6
+  stride: 2
+  encoder_dim: 512
+  decoder_dim: 512
+  num_heads: 4
+  kernel_size: 3
+  dropout_p: 0.2
+  output_dim: 3
+  norm: postnorm
+  load_spec_checkpoint: false
+  spec_checkpoint_path: /data/lightSpec/logs/exp6/astroconf_spectra_3.pth
+MultiTaskRegressor:
+  backbone: cnn
+  in_channels: 1
+  num_layers: 4
+  stride: 1
+  encoder_dims:
+  - 64
+  - 128
+  - 256
+  - 1024
+  kernel_size: 3
+  dropout_p: 0.2
+  avg_output: false
+  output_dim: 3
+  num_quantiles: 5
+  beta: 1
+  load_checkpoint: true
+  checkpoint_num: 1
+  activation: silu
+  checkpoint_path: /data/MultiDESA/logs/apogee/2025-09-01/apogee_4.pth
+SpectralViT:
+  in_channels: 1
+  seq_len: 8576
+  patch_size: 32
+  num_layers: 12
+  activation: silu
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.2
+  load_checkpoint: true
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree/apogee/apogee_leakfree_SpectralViT.pth
+  mlp_ratio: 4
+  qkv_bias: true
+SpectralViT2:
+  in_channels: 1
+  seq_len: 8576
+  patch_size: 32
+  num_layers: 12
+  activation: silu
+  meta_dim: 6
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.2
+  load_checkpoint: true
+  checkpoint_path: /data/MultiDESA/logs/apogee/2025-09-20-00-00/apogee_big_3_preds_3_SpectralViT2.pth
+  mlp_ratio: 4
+  qkv_bias: true
+DualAxisTransformer:
+  in_channels: 1
+  seq_len: 8576
+  encoder_dims:
+  - 64
+  - 128
+  - 256
+  stride: 4
+  activation: silu
+  num_seq_attention_layers: 3
+  num_channel_attention_layers: 3
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.2
+  kernel_size: 3
+  load_checkpoint: false
+  checkpoint_path: ''
+  fusion_dim: 512
+SpectralUNetAxial:
+  in_channels: 1
+  seq_len: 8576
+  encoder_dims:
+  - 32
+  - 64
+  - 128
+  - 256
+  - 512
+  - 1024
+  activation: silu
+  use_axial_attention_from_layer: 2
+  axial_attention_heads: 4
+  bottleneck_layers: 4
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.2
+  kernel_size: 3
+  load_checkpoint: false
+  checkpoint_path: ''
+  skip_connection_mode: concatenate
+  decoder_dims:
+  - 1024
+  - 512
+  - 256
+  - 128
+  - 64
+  - 32
+  use_attention_in_decoder: true
+Conformer:
+  encoder:
+  - mhsa_pro
+  - conv
+  - ffn
+  timeshift: false
+  num_layers: 16
+  encoder_dim: 1024
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: postnorm
+  deepnorm: true
+Optimization:
+  max_lr: 2e-5
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: adamw
+  quantiles:
+  - 0.1
+  - 0.25
+  - 0.5
+  - 0.75
+  - 0.9

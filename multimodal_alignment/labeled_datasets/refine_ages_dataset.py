@@ -26,13 +26,14 @@ from __future__ import annotations
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from util.paths import FAME_OUT
 
-ROOT = Path("/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labeled_datasets")
+ROOT = Path(FAME_OUT, "multimodal_alignment/labeled_datasets")
 SRC  = ROOT / "ages_dataset.parquet"
 OUT_FULL     = ROOT / "ages_dataset.parquet"            # overwritten with extra cols
 OUT_RELIABLE = ROOT / "ages_dataset_reliable.parquet"   # filtered subset
 
-# 2026-05-25: claytor_2024 removed; bouma_2024 + angus_2023 added (field gyro
+# bouma_2024 + angus_2023 are field gyro catalogs
 # with per-star uncertainties → land in `high` or `medium` via the rel_err
 # branch, not the NO_ERR_CATS branch).
 CATS = ["apokasc3", "xiang_rix_2022", "kounkel_2022", "hunt2023_cluster",

@@ -650,9 +650,8 @@ def run_split(X, Zi, store, module, run_dir, split, args, out_dir, device):
                    device=info.get("device", device.type),
                    modality_dropout_p=info.get("modality_dropout_p", 0.0),
                    test_dropout_p=0.0, test_dropout_modality="")
-        # Params + seed used to live only in stdout, so every published activity
-        # summary before 2026-08-09 has no way to say how big its head was --
-        # which is exactly what a "is this arm parameter-matched?" question needs.
+        # Params + seed go into the summary so a "is this arm parameter-matched?"
+        # question can be answered from it.
         res.update(seed=int(args.seed),
                    d_model=info.get("d_model", args.d_model),
                    n_layers=info.get("n_layers", args.n_layers),

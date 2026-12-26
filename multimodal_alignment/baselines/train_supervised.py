@@ -172,7 +172,7 @@ def main() -> int:
     # ---- step-denominated stopping (all three default to the epoch behaviour)
     # WHY. Patience counted in EPOCHS is not a uniform rule across a
     # label-efficiency sweep -- it is a step budget that scales with n. Measured
-    # on the 2026-08-07 activity sweep (batch 64): patience 8 was 16 optimizer
+    # on an activity sweep (batch 64): patience 8 was 16 optimizer
     # steps of tolerance at n=100 and 1,920 at n=20,000, a 120x spread, which
     # starves exactly the small-n points a label-efficiency claim rests on.
     # Setting --eval-every-steps makes the tolerance, the evaluation cadence AND
@@ -306,8 +306,7 @@ def main() -> int:
 
     # ---- stopping schedule, in optimizer steps -----------------------------
     # One "eval unit" = `eval_every` steps. At the defaults that is exactly one
-    # epoch, so every quantity below reduces to the original epoch loop and the
-    # pre-2026-08-07 runs remain reproducible. With --eval-every-steps the
+    # epoch, so every quantity below reduces to the original epoch loop. With --eval-every-steps the
     # tolerance, the cadence and the budget stop scaling with n.
     steps_per_epoch = max(1, -(-len(fit_idx) // args.batch_size))
     eval_every = args.eval_every_steps or steps_per_epoch
@@ -465,12 +464,15 @@ def main() -> int:
             stall += 1
         # Atomic-ish dump so a preemption resumes instead of restarting.
         tmp = ckpt_path.with_suffix(".tmp")
-        torch.save({"state_dict": model.state_dict(), "opt": opt.state_dict(),
-                    "sched": sched.state_dict(), "best": best, "stall": stall,
-                    "step": step, "epoch": step // steps_per_epoch,
-                    "best_state": best_state, "hist": hist,
-                    "y_mean": y_mean, "y_std": y_std}, tmp)
-        tmp.replace(ckpt_path)
+        try:  # shared filesystems can throw transient "no space" errors: keep the last good checkpoint and train on
+            torch.save({"state_dict": model.state_dict(), "opt": opt.state_dict(),
+                        "sched": sched.state_dict(), "best": best, "stall": stall,
+                        "step": step, "epoch": step // steps_per_epoch,
+                        "best_state": best_state, "hist": hist,
+                        "y_mean": y_mean, "y_std": y_std}, tmp)
+            tmp.replace(ckpt_path)
+        except (RuntimeError, OSError) as e:
+            print(f"  [warn] checkpoint not written at step {step}: {e}", flush=True)
         t0, tot, n, n_empty_rows = time.time(), 0.0, 0, 0
         if stall >= patience_evals:
             print(f"  early stop at step {step} (eval {ev}, "
@@ -490,8 +492,8 @@ def main() -> int:
     q_cqr = cqr_adjust(q_cal, y_cal, q_te)
     yp = q_te[:, 2]                                   # median quantile
 
-    # 🐞 THIS BLOCK USED TO BE UNCONDITIONALLY ACTIVITY-SPECIFIC and it killed
-    # jobs 153405/6/7 AFTER a full training run: `teff_class` / `e_logRpHKcl`
+    # This block must stay label-conditional: unconditionally it fails
+    # AFTER a full training run: `teff_class` / `e_logRpHKcl`
     # come from the ACTIVITY loader, never from the raw multimodal master that
     # build_training_master.py joins against, so `pd.read_parquet(columns=...)`
     # raised ArrowInvalid for all three labels. The checkpoint is written above

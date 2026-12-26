@@ -15,7 +15,7 @@ continuum-normalized units, and the whole experiment turns on measuring line dep
 WHY the error array: the model's per-pixel spread sigma_model(lambda) is only interpretable
 against the observational floor. Irreducible information = sigma_model^2 - sigma_obs^2.
 
-LEAKAGE, measured 2026-07-10: the backbone is CROSS-ATTENTIVE. Masking apogee moves
+LEAKAGE: the backbone is CROSS-ATTENTIVE. Masking apogee moves
 shared[lamost] by 43% relative (cos 0.857) and shared[gaia] to cos 0.508. So the cached
 shared__*/residual__* in features_all.npz DO carry the target and must never be the condition.
 We recompute with the target slot zeroed AND its mask cleared -- leak-free by construction.
@@ -45,14 +45,15 @@ import h5py
 import numpy as np
 import pandas as pd
 import torch
+from util.paths import FAME_DATA, FAME_OUT, REPO
 
-MULTIDESA = Path("/home/ilay.kamai/work/MultiDESA")
-WORK = Path("/home/ilay.kamai/work")
+MULTIDESA = Path(REPO)
+WORK = Path(FAME_DATA)
 # Encoder whose latents condition the flow. Override with FLOW_RUN_DIR (absolute path)
 # to retarget the whole flow chain -- build_flow_cond and flow_line_eval import this.
 RUN = Path(os.environ.get(
     "FLOW_RUN_DIR",
-    MULTIDESA / "multimodal_alignment/logs/align_astro_perceiver_total"))
+    Path(FAME_OUT) / "multimodal_alignment/logs/align_astro_perceiver_total"))
 RAW_TOKENS = RUN / "abundance_raw_tokens.npz"
 MASTER = WORK / "multimodal/multimodal_df_min2.parquet"
 SEED = 42
@@ -96,7 +97,7 @@ def healpix_index(ra, dec, nside):
 
 def load_condition(target, device):
     import sys
-    for p in (str(MULTIDESA), str(WORK / "MultiLLM")):
+    for p in (str(MULTIDESA),):
         if p not in sys.path:
             sys.path.insert(0, p)
     from multimodal_alignment.evaluation.evaluate_alignment import _build_module_from_checkpoint
@@ -268,6 +269,9 @@ def main():
     split = np.array(["train"] * len(u), object)
     split[u[: int(0.05 * len(u))]] = "test"
     split[u[int(0.05 * len(u)): int(0.10 * len(u))]] = "val"
+    from util.sky_split import table_sides       # sky split when $FAME_SKY_SPLIT is set, so "test" = sky-test
+    sides = table_sides(star_ids[keep], "align")  # buffer / mixed / not_in_table rows stay on disk and are used by nothing
+    split = split if sides is None else sides
     pd.DataFrame(dict(gaia_source_id=star_ids[keep], snr=snr[keep], split=split)).to_parquet(
         out_dir / "meta.parquet", index=False)
 

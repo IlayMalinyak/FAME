@@ -35,12 +35,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from util.paths import load_yaml  # noqa: E402
 from multimodal_alignment.alignment.phase_diagram import (  # noqa: E402
     estimate_phase_direct,
     regime_from_deltas,
@@ -565,6 +565,7 @@ def make_combined_figure(dfs: dict, out_path: Path, n_samples: int):
 
     fig.tight_layout(rect=(0, 0.045, 1, 0.965))
     fig.savefig(out_path, dpi=170, bbox_inches="tight")
+    fig.savefig(out_path.with_suffix(".pdf"), bbox_inches="tight")  # the paper includes the PDF
     print(f"[fig] {out_path}")
     plt.close(fig)
 
@@ -955,7 +956,7 @@ def main():
             specs.append((f"log_{tok[6:]}", tok[6:], True))
         else:
             specs.append((tok, tok, False))
-    cfg = yaml.safe_load(Path(args.config).read_text())
+    cfg = load_yaml(args.config)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -966,6 +967,10 @@ def main():
     print(f"[pairs] {len(list(itertools.combinations(mods, 2)))} unordered pairs "
           f"from {len(mods)} modalities")
 
+    # Under $FAME_SKY_SPLIT only sky-train stars carry the oracle, so every draw is train-side
+    from util.sky_split import table_sides
+    sides = table_sides(anchors_all, "align")
+
     all_dfs = {}
     for oracle, raw_col, take_log in specs:
         col = _resolve_catalog_col(catalog.columns, raw_col)
@@ -973,6 +978,8 @@ def main():
         if take_log:
             with np.errstate(divide="ignore", invalid="ignore"):
                 oracle_vals = np.where(oracle_vals > 0, np.log10(oracle_vals), np.nan)
+        if sides is not None:
+            oracle_vals = np.where(np.asarray(sides) == "train", oracle_vals, np.nan)
         args.oracle_current = oracle
         print(f"\n=== oracle = {oracle} ({col}{', log10' if take_log else ''}), "
               f"{np.isfinite(oracle_vals).sum():,} labelled ===")

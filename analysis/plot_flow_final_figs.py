@@ -22,10 +22,10 @@
            carry the signal without any spectrum -> age + Galactic population,
            not line reading.
 
-Outputs -> /home/ilay.kamai/work/multimodal_astro/plots/final_figs/ (PNG 300 dpi)
+Outputs -> $FINAL_FIGS_DIR (default $FAME_DATA/multimodal_astro/plots/final_figs/, PNG 300 dpi)
 Numbers  -> multimodal_alignment/logs/align_astro_perceiver_total/flow_galah/
             ba_evidence_numbers.csv
-Run with PYTHONPATH=/home/ilay.kamai/work/MultiDESA.
+Run with PYTHONPATH=<repo root>.
 """
 from __future__ import annotations
 
@@ -43,9 +43,10 @@ import pandas as pd
 from multimodal_alignment.analysis.flow_line_eval import (
     FLOW, apogee_wave, ew_group, load_labels, partial_corr)
 from multimodal_alignment.analysis.flow_plot_arms import differential, side_table
+from util.paths import FAME_DATA
 
 OUT_DIR = Path(os.environ.get("FINAL_FIGS_DIR",
-                    "/home/ilay.kamai/work/multimodal_astro/plots/final_figs"))
+                    f"{FAME_DATA}/multimodal_astro/plots/final_figs"))
 SEED = 0
 NBOOT = 4000
 
@@ -166,13 +167,16 @@ def dust_fig(true_band: bool = False, suptitle: bool = True,
             ax.plot([], [], color=MUTED, lw=6, alpha=0.35,
                     label=(r"shaded: $\pm 1$ s.e. over stars" if true_band else
                            r"shaded: $\pm 1$ s.e. over stars (generated)"))
-            ax.legend(frameon=False, fontsize=9.5, loc="lower left")
     # The paper's caption carries the title, so on the page it is duplicated
     # chrome; the standalone render keeps it by default.
     if suptitle:
         fig.suptitle("Interstellar Absorption Rendered from Astrometry",
                      fontsize=17, fontweight="bold", y=1.02)
     fig.tight_layout()
+    # below the panels: inside the axes the legend sits on the DIB dip
+    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False,
+               prop={"size": 11, "weight": "bold"}, loc="upper center", ncol=4,
+               bbox_to_anchor=(0.5, 0.0))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for ext in formats:
         out = OUT_DIR / f"fig_flow_dust.{ext.lstrip('.')}"

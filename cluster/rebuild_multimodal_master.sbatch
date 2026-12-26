@@ -1,36 +1,23 @@
 #!/bin/bash
-# Rebuild the multimodal master crossmatch (multimodal_df_min2.parquet) with the
-# TESS gaia_dr3_id dtype fix + the cluster-migration path fix. CPU-only
-# pandas/astropy job — runs scripts/rebuild_multimodal_master.py, which verifies
-# inputs, backs up the old master, then calls get_dfs(min_modalities=2).
+# Rebuild the multimodal master crossmatch (multimodal_df_min2.parquet) with scripts/rebuild_multimodal_master.py, which
+# verifies inputs, backs up the old master, then calls dataset.multimodal_dataframe.get_dfs(min_modalities=2).
+# CPU-bound (pandas / astropy); drop the --gres line if your CPU partition allows it.
+#   sbatch cluster/rebuild_multimodal_master.sbatch
 #
-# Submit:  sbatch cluster/rebuild_multimodal_master.sbatch
-# (Requests a GPU only because compute-gpu is the reliable partition; the job
-#  itself is CPU-bound — pure pandas/astropy.)
+# Site settings: edit the partition (and add --account/--qos if your site needs them). Container: set FAME_CONTAINER (see cluster/env.sh).
+#SBATCH --partition=<your-partition>
 #SBATCH --job-name=rebuild_multimodal_master
-#SBATCH --partition=compute-gpu
-#SBATCH --qos=owner_90
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=16
 #SBATCH --time=03:00:00
 #SBATCH --open-mode=append
-#SBATCH --output=/home/users/%u/logs/%x-%j.out
-#SBATCH --error=/home/users/%u/logs/%x-%j.err
-#SBATCH --mail-type=NONE
-
+#SBATCH --output=logs/%x-%j.out
+#SBATCH --error=logs/%x-%j.err
 set -uo pipefail
-
-MULTIDESA_DIR="/home/ilay.kamai/work/MultiDESA"
-CONTAINER_IMAGE="docker://cr.me-west1.nebius.cloud#i00z74hknkra5ey809/multidesa:v1"
-CONTAINER_MOUNTS="/home/ilay.kamai:/home/ilay.kamai,/shared/cycle1_iit_perets_prj:/shared/cycle1_iit_perets_prj"
-
-srun --ntasks=1 --mail-type=NONE \
-  --container-image="$CONTAINER_IMAGE" \
-  --container-mounts="$CONTAINER_MOUNTS" \
-  --export=ALL,PYTHONUNBUFFERED=1 \
-  bash -lc "cd ${MULTIDESA_DIR} && python scripts/rebuild_multimodal_master.py"
+source "${SLURM_SUBMIT_DIR:-$PWD}/cluster/env.sh"
+fame_run bash -lc "cd $R && python scripts/rebuild_multimodal_master.py"
 RC=$?
-echo "[sbatch] rebuild exit code: $RC"
+echo "[rebuild_multimodal_master] exit $RC"
 exit "$RC"

@@ -1,6 +1,6 @@
 """Build the chromospheric-activity label dataset (logR'HK) for the fine-tune eval.
 
-Source: ``/home/ilay.kamai/work/lamost/lamost_chromos_activity.fit``
+Source: ``$FAME_DATA/lamost/lamost_chromos_activity.fit``
 (LAMOST DR8 Ca II H&K activity catalogue, 1.12M spectra). The activity index
 is derived from the Ca II H&K resonance lines — so it is NATIVELY a LAMOST-only
 measurement. Keyed by ``GaiaDR3`` (the alignment master's anchor) → no bridge
@@ -29,8 +29,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from astropy.table import Table
+from util.paths import FAME_DATA
 
-SRC_FIT = Path("/home/ilay.kamai/work/lamost/lamost_chromos_activity.fit")
+SRC_FIT = Path(FAME_DATA, "lamost/lamost_chromos_activity.fit")
 OUT_PATH = Path(__file__).resolve().parent / "activity_dataset.parquet"
 
 # (column, lo, hi) inclusive-exclusive validity windows for sentinel masking.

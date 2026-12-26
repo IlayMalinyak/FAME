@@ -1,0 +1,211 @@
+# Leak-free retrain of the Kepler encoder: kepler_activity_v2_newprot.yaml with a new exp_name only; split from $FAME_SKY_SPLIT.
+Data:
+  # Basics
+  log_dir: '${FAME_OUT}/logs/kepler'
+  exp_name: 'kepler_leakfree'
+  model_name: "DoubleInputRegressor"
+  dataset: "LightCurveDataset"
+  data_dir: '${FAME_DATA}/lightPred/data'
+  npy_path: '${FAME_DATA}/lightPred/data/raw_npy'
+  batch_size: 64  # matches kepler_baseline (effective batch ~512 on 8 GPUs).
+  num_workers: 10
+  num_epochs: 400
+  early_stopping: 100  # patience on val_loss. With Prot loss weight 0.3, val_loss is logg/kmag-weighted.
+  seq_len: 21600  # 450 days at 30-min cadence; long-window cap (0.5*seq) = 225 d covers Prot<=37.5 d.
+  acf_length: 0
+  use_acf: True
+  use_fft: True
+  use_lombscargle: True
+  max_freq: 2.0
+  dims: 6  # flux_std, flux_med, proxy_long, proxy_mid, ACF, LS. No flag channels (v2).
+  max_std: 46307
+  # ActivityProxy adds: proxy_long, proxy_mid only. Flags replaced by Prot_ci_width meta scalar.
+  use_activity_proxy: True
+  # Catalog-mode Prot scaffold: pred_Prot_q0.5 from the canonical Kepler run for every star.
+  # CI width (q0.9 - q0.1) is exposed as a meta scalar (see meta_labels below).
+  activity_proxy_catalog_path: '${FAME_OUT}/logs/kepler/catalog/kepler_catalog_full.csv'
+  # Long-scale: 6xProt window, 1xProt stride, no detrend.
+  # If activity_proxy_long_n_prot is 0/null, falls back to fixed 90d window.
+  # The slow-rotator guard caps window at long_max_seq_fraction * seq_len samples.
+  activity_proxy_long_n_prot: 6.0
+  activity_proxy_long_stride_in_prot: 1.0
+  activity_proxy_long_days: 90.0           # days-mode fallback (unused while long_n_prot>0)
+  activity_proxy_long_stride_days: 9.0     # days-mode fallback
+  activity_proxy_long_max_seq_fraction: 0.5
+  # Mid-scale: 1xProt window, 1xProt stride, detrended by 10-point rolling mean (= 10 rotations).
+  activity_proxy_mid_n_prot: 1.0
+  activity_proxy_mid_stride_in_prot: 1.0
+  activity_proxy_mid_detrend_points: 10
+  activity_proxy_default_prot_days: 15.0
+  activity_proxy_prot_key: 'Prot_window'
+
+  # --- ROTATION LABELS --------------------------------------
+  # REPLACES the hardcoded 4-catalog consensus target (>=2 of lightpred/santos/
+  # mcq14/reinhold agreeing within 20%, ~41.7k supervised stars) with the
+  # windowed rotation catalog. Quality gate CI80_rel < 0.4, where
+  # CI80_rel == (adopted_q90 - adopted_q10) / adopted_Prot (verified: corr 1.0).
+  #   148,746 catalog rows -> 119,428 pass the cut -> 119,428 match the LC pool
+  #   (zero unmatched; Prot 0.33-51.71 d, safely inside MAX_PROT=70).
+  # Stars absent from the catalog get Prot=NaN and contribute no Prot loss --
+  # same behaviour non-consensus stars had before. logg / kmag_abs UNCHANGED.
+  prot_label_path: '${FAME_OUT}/logs/kepler/catalog_activity_v2_ms_windowed/rotation_catalog_master.parquet'
+  prot_label_col: 'adopted_Prot'
+  prot_label_ci_col: 'CI80_rel'
+  prot_label_max_ci: 0.4
+  forecast_length: 0
+  crop_type: 'random'
+  prediction_labels: ['Prot', 'logg', 'kmag_abs']
+  meta_labels: ['Prot_ci_width']  # canonical run's 80% CI on Prot (BOUNDS scale, [0,1])
+  use_meta: True
+  preprocess_type: 'DESA'
+  cls_idx: None
+  target_norm: 'none'
+  masked_transform: False
+  ssl_weight: 0.5
+  ssl_method: 'dualformer'
+  lambda_inv: 1
+  lambda_var: 1
+  lambda_cov: 0
+  pair_with_neighbors: False
+  neighbor_pair_columns: ['Teff', 'logg', 'FeH']
+  neighbor_pair_metric: 'euclidean'
+  neighbor_pair_normalize: true
+  postprocess_dir: ''
+  approach: "unimodal"
+  mode: "train"
+  load_checkpoint: False
+  checkpoint_path: ''
+  # Mixed precision on B200 (gpu_utilization.md s.1). 'bf16' (recommended on B200,
+  # no GradScaler needed) | 'fp16' (use only with scaler) | 'fp32' to disable.
+  # Verify metric parity vs fp32 on a short canary before long runs.
+  precision: 'bf16'
+
+DoubleInputRegressor:
+  encoder_only: True
+  stacked_input: True
+  in_channels: 6  # 4 (flux_std, flux_med, proxy_long, proxy_mid) + 2 (ACF, LS)
+  load_checkpoint: False
+  output_dim: 3
+  num_quantiles: 5
+  dropout_p: 0.3
+  checkpoint_path: ''
+  num_cls: 0
+  acf_length: 0
+  acf_decoder_dims: [512, 256, 128]
+  projector_dim: 1024
+  feature_dim: 1024
+
+MultiEncoder:
+  num_quantiles: 5
+  dropout_p: 0.3
+  checkpoint_path: ''
+  num_cls: 8
+  acf_length: 0
+  seq_len: 21600
+  backbone: 'cnn'
+  in_channels: 1
+  num_layers: 6
+  stride: 1
+  encoder_dims: [32,64,128,256,512]
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 3
+  beta: 1
+  activation: "silu"
+  load_checkpoint: False
+  checkpoint_path: ''
+  sine_w0: 1.0
+  avg_output: True
+
+DualFormerLC:
+  embed_dim: 512
+  num_layers: 6
+  num_heads: 8
+  ffn_dim: 2048
+  dropout: 0.1
+  attention_dropout: 0.1
+  pooling: 'mean'
+  use_cls_token: false
+  activation: 'gelu'
+  use_positional_encoding: true
+  attention_type: 'cross'
+  output_dim: 3
+  num_quantiles: 5
+  predict_both_views: true
+  backbone_dim: 1024
+  use_meta: true
+  num_cls: 0
+  load_checkpoint: false
+  checkpoint_path: ''
+
+CNNEncoder:
+  # Freq/summary block: ACF + LS only (flag channels removed in v2).
+  in_channels: 2
+  num_layers: 6
+  stride: 1
+  encoder_dims: [32,64,128,256,512,1024]
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 2
+  beta: 1
+  activation: "silu"
+  load_checkpoint: False
+  sine_w0: 1.0
+  avg_output: False
+  # Match the canonical architecture (no ConvBlock skip).
+  use_skip_connection: False
+
+Conformer:
+  encoder: ["mhsa_pro"]
+  timeshift: false
+  num_layers: 1
+  encoder_dim: 1024
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: "postnorm"
+  deepnorm: True
+
+AstroConformer:
+  # Time-domain block: flux_std + flux_median + proxy_long + proxy_mid = 4.
+  # The Astroconformer sees all time-resolved signals; proxies carry the rotation-
+  # and 6xProt-scale variability envelope alongside the raw flux.
+  in_channels: 4
+  encoder: ["mhsa_pro", "conv", "ffn"]
+  timeshift: false
+  num_layers: 5
+  num_decoder_layers: 6
+  stride: 49
+  encoder_dim: 1024
+  decoder_dim: 128
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.3
+  output_dim: 2
+  encoder_only: True
+  avg_output: False
+  norm: "postnorm"
+  deepnorm: True
+  beta: 0.913
+  load_checkpoint: False
+  use_time_embedding: False
+  use_continuous_rope: True
+  sequence_scale: 1.0
+
+Optimization:
+  max_lr:  4e-5  # matches kepler_baseline (effective batch ~512, same LR rule).
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: "adamw"
+  quantiles: [0.1,0.25,0.5,0.75,0.9]
+  # Per-target loss weights for [Prot, logg, kmag_abs].
+  # v2 used [0.3, 1.0, 1.0]: Prot was de-emphasized because the consensus target
+  # only supervised ~41.7k stars and activity proxies already carried period.
+  # The new catalog supervises 119,428 (2.9x), so Prot is restored to full
+  # weight here. See DualFormerTrainer.prediction_label_weights.
+  # NB this also changes what early_stopping watches -- val_loss is no longer
+  # logg/kmag-dominated, so the stopping point is not comparable to the v2 run.
+  prediction_label_weights: [1.0, 1.0, 1.0]

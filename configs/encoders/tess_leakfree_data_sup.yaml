@@ -1,0 +1,144 @@
+# Leak-free TESS causal encoder, data-space (use_stem false), labels Prot, logg, Tmag_abs.
+# = configs/tess_arch_nostem_noattn_simclr_loggprottmag.yaml with: cache path under work/. Split from $FAME_SKY_SPLIT (src/tess.py get_dfs).
+# label_fraction 0.1 keeps every star: all Prot-labelled stars plus unlabelled ones up to a 1:9 ratio, which is all of them.
+Data:
+  log_dir: ${FAME_OUT}/logs/tess_leakfree_data_sup/
+  exp_name: tess_leakfree_data_sup
+  model_name: LatentCausalV2HeavyNoAttn
+  dataset: TessTripletDataset
+  data_dir: ${FAME_DATA}/tess/QLP
+  npy_path: null
+  precomputed_cache: ${FAME_DATA}/tess_transform_cache
+  batch_size: 32
+  num_workers: 8
+  num_epochs: 1000
+  seq_len: 1000
+  resample_cadence: 30
+  sample_size: null
+  use_acf: true
+  use_fft: true
+  use_lombscargle: false
+  dims: 4
+  prediction_labels:
+  - Prot
+  - logg
+  - Tmag_abs
+  approach: latent_causal_noattn
+  mode: triplet
+  use_physics_supervised: true
+  use_instrument_supervised: true
+  load_checkpoint: false
+  checkpoint_path: ''
+  max_std: null
+  maxstd_sample_limit: 200000
+  tmag_filter: 16.0
+  prot_only: false
+  label_fraction: 0.1
+  output_dim: 3
+  num_quantiles: 1
+  num_cls: 100
+DoubleInputRegressor:
+  encoder_only: true
+  stacked_input: true
+  in_channels: 4
+  output_dim: 1
+  num_quantiles: 1
+  acf_length: 0
+  acf_decoder_dims:
+  - 512
+  - 256
+  - 128
+  projector_dim: 512
+  feature_dim: 512
+  load_checkpoint: false
+  num_cls: 0
+  dropout_p: 0.2
+CNNEncoder:
+  activation: gelu
+  avg_output: false
+  backbone: cnn
+  dropout_p: 0.1
+  encoder_dims:
+  - 64
+  - 128
+  - 256
+  - 512
+  in_channels: 2
+  kernel_size: 3
+  num_layers: 4
+  output_dim: 512
+  stride: 1
+AstroConformer:
+  avg_output: false
+  beta: 0.913
+  decoder_dim: 128
+  deepnorm: true
+  dropout_p: 0.2
+  encoder:
+  - mhsa_pro
+  - conv
+  - ffn
+  encoder_dim: 512
+  encoder_only: true
+  in_channels: 2
+  kernel_size: 3
+  load_checkpoint: false
+  norm: postnorm
+  num_decoder_layers: 6
+  num_heads: 4
+  num_layers: 5
+  output_dim: 512
+  sequence_scale: 1.0
+  stride: 4
+  timeshift: false
+  use_continuous_rope: true
+  use_time_embedding: true
+Conformer:
+  dropout_p: 0.1
+  encoder:
+  - mhsa_pro
+  - conv
+  - ffn
+  encoder_dim: 512
+  kernel_size: 15
+  norm: postnorm
+  num_heads: 4
+  num_layers: 4
+  timeshift: false
+DualFormer:
+  input_dim: 256
+  embed_dim: 256
+  num_heads: 4
+  num_layers: 4
+  ffn_dim: 1024
+  dropout: 0.1
+  activation: gelu
+  attention_type: cross
+  decoder_hidden: 1024
+LatentCausal:
+  use_stem: false
+  stem_channels: 16
+  stem_hidden: 32
+  latent_decoder_hidden: 128
+Loss:
+  objective: simclr
+  lambda_reconstruction: 1.0
+  lambda_simclr: 1.0
+  simclr_temperature: 0.5
+  simclr_proj_hidden: 256
+  simclr_proj_dim: 128
+  lambda_duality: 0.0
+  lambda_var: 0.0
+  lambda_cov: 0.0
+  lambda_reg: 1.0
+Optimization:
+  max_lr: 1e-4
+  weight_decay: 1e-4
+  optimizer: adamw
+  scheduler: none
+  autocast: bf16
+  early_stopping_patience: 30
+  quantiles:
+  - 0.25
+  - 0.5
+  - 0.75

@@ -51,6 +51,7 @@ from multimodal_alignment.evaluation.types import CheckResult
 from multimodal_alignment.evaluation.kepler_label_master import (
     build_kepler_label_master, KEPLER_LABEL_MASTER_PATH,
 )
+from util.paths import FAME_OUT
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +161,7 @@ def extract_tokens(
                 )
                 if include_raw:
                     raw_buf.setdefault(mod_name, []).append(
-                        latents[mod_name].float().cpu().numpy()
+                        (latents[mod_name] if mod_name in latents else aux).float().cpu().numpy()
                     )
                 mask_buf.setdefault(mod_name, []).append(
                     output.modality_mask[mod_name].cpu().numpy().astype(bool)
@@ -850,6 +851,8 @@ def _build_module_from_checkpoint(
             L_self=latent_backbone_cfg.get("L_self", 0),
             n_heads_self=latent_backbone_cfg.get("n_heads_self", 4),
             fixed_decoder_queries=latent_backbone_cfg.get("fixed_decoder_queries", False),
+            separate_passes=latent_backbone_cfg.get("separate_passes", False),
+            aux_to_residual=latent_backbone_cfg.get("aux_to_residual", False),
         )
     # Pure v1 path (no backbone, no latent_backbone): if aux was enabled during
     # training the trainer injected a 13-d aux vector onto every modality's
@@ -857,7 +860,7 @@ def _build_module_from_checkpoint(
     # rebuilt head shapes match the checkpoint; the forward already passes aux.
     aux_inject_dim = 0
     if (backbone_cfg is None and latent_backbone_cfg is None
-            and bool(cfg.get("aux_enabled", False))):
+            and bool(cfg.get("aux_enabled", False)) and not cfg.get("aux_as_modality")):
         aux_inject_dim = AUX_DIM
 
     alignment_config = AlignmentConfig(
@@ -871,6 +874,8 @@ def _build_module_from_checkpoint(
         backbone=backbone,
         latent_backbone=latent_backbone,
         aux_inject_dim=aux_inject_dim,
+        aux_as_modality=bool(cfg.get("aux_as_modality", False)),
+        aux_always_present=bool(cfg.get("aux_always_present", False)),
     )
     module = AlignmentModule(alignment_config).to(device)
     module.load_state_dict(remap_legacy_state_dict(ckpt["module_state_dict"]))
@@ -889,8 +894,7 @@ def _build_module_from_checkpoint(
     return module
 
 
-_LABEL_DIR = Path(
-    "/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labels")
+_LABEL_DIR = Path(FAME_OUT, "multimodal_alignment/labels")
 
 
 def _resolve_cache_target_column(
@@ -1014,10 +1018,8 @@ def evaluate(
     # libgomp is not fork-safe, so once worker processes have been forked the
     # next heavy OpenMP region hangs on a futex forever. It lands in Check 4
     # (check_phase_diagram, the first BLAS-heavy step after extraction), which
-    # is why the symptom is "Check 3 prints, then silence". Observed on jobs
-    # 154361 / 154742: 4h38m and 2h52m parked at 0% CPU with all 24 libgomp
-    # threads in futex_wait_queue, until the spot preemption reaped them —
-    # then requeue, resume, instant early-stop, and hang again, forever.
+    # is why the symptom is "Check 3 prints, then silence". Observed:
+    # hours parked at 0% CPU with all libgomp threads in futex_wait_queue.
     # Costs nothing to avoid: single-process extraction is ~43s, and Checks
     # 4-9 then complete in ~41s total.
     num_workers: int = 0,

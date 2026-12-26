@@ -11,7 +11,7 @@
    and not on VizieR; this supersedes it.)
 """
 from __future__ import annotations
-import argparse, json, sys
+import argparse, json, os, sys
 from pathlib import Path
 import numpy as np, pandas as pd, torch
 from astropy.table import Table
@@ -24,9 +24,10 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader, Subset
 from scipy.spatial import cKDTree
+from util.paths import FAME_DATA
 
 SEED, N_CTRL = 0, 5
-MASTER = Path("/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet")
+MASTER = Path(FAME_DATA, "multimodal/multimodal_df_min2.parquet")
 RAWC = Path("multimodal_alignment/labeled_datasets/raw_catalogs/anomaly")
 MATCH = ["teff", "logg", "feh", "phot_g_mean_mag", "parallax"]   # + signature
 # --match-kinematics appends these. v_alpha/v_delta are TANGENTIAL VELOCITIES
@@ -59,7 +60,7 @@ def match(m, tgt, pool=None):
     # gaia_source_id is pandas nullable Int64, so .isin() returns the nullable
     # `boolean` dtype and .to_numpy() yields OBJECT, not bool. That silently
     # poisons `is_t & ok` and blows up at `sig[...]` with 'arrays used as
-    # indices must be of integer (or boolean) type' (job 228520). Force bool.
+    # indices must be of integer (or boolean) type'. Force bool.
     is_t = m.gaia_source_id.isin(tgt).to_numpy(dtype=bool)
     elig = ok & ~is_t & (m.gaia_source_id.isin(pool).to_numpy(dtype=bool)
                          if pool is not None else True)
@@ -116,6 +117,16 @@ def spaces(ex, mods, n):
     R = pool_tok(ex["residual_tokens"], ex["modality_mask"], mods, n)
     Z = np.concatenate([np.asarray(ex["raw_features"][mm], np.float32)
                         for mm in mods if mm in ex["raw_features"]], 1)
+    if os.environ.get("ANOM_CONCAT"):
+        # concat per-survey tokens (zeros where absent, the ladder rule) instead of the mean, which blurs a
+        # single-survey residual; plus one space per survey, NaN where the survey is absent (rows dropped at scoring).
+        tok = lambda st, mm, fill: np.where(np.asarray(ex["modality_mask"].get(mm, np.ones(n)), bool)[:, None],
+                                            np.asarray(st[mm], np.float32), fill)
+        cat = lambda st: np.concatenate([tok(st, mm, 0.0) for mm in st] or [np.zeros((n, 0), np.float32)], 1)
+        S, R = cat(ex["shared_tokens"]), cat(ex["residual_tokens"])
+        per = {f"{t}:{mm}": tok(st, mm, np.nan) for t, st in (("sh", ex["shared_tokens"]), ("res", ex["residual_tokens"])) for mm in st}
+        print(f"[close] ANOM_CONCAT: shared {S.shape[1]}-d, residual {R.shape[1]}-d, slots {list(ex['shared_tokens'])}")
+        return {"raw": Z, "shared": S, "residual": R, "sh+res": np.concatenate([S, R], 1), **per}
     return {"raw": Z, "shared": S, "residual": R, "sh+res": np.concatenate([S, R], 1)}
 
 
@@ -179,7 +190,7 @@ def main():
     t = Table.read(RAWC/"norfolk_2019_lamost_sprocess.fits").to_pandas()
     POPS["s-process"] = (set(pd.to_numeric(t["GaiaDR2"], errors="coerce").dropna().astype("int64")), None)
     # 2. GCAS
-    v = pd.read_parquet("/home/ilay.kamai/work/tess/catalogs/variable_stars/varstar_labels.parquet",
+    v = pd.read_parquet(f"{FAME_DATA}/tess/catalogs/variable_stars/varstar_labels.parquet",
                         columns=["TIC", "vclass"])
     lut = m.dropna(subset=["TIC"]).drop_duplicates("TIC").set_index(
         pd.to_numeric(m.dropna(subset=["TIC"]).drop_duplicates("TIC").TIC, errors="coerce"))["gaia_source_id"]
@@ -240,12 +251,17 @@ def main():
             if y.sum() < 20 or (1-y).sum() < 50: continue
             r = {"pop": k, "cond": cond, "n_t": int(y.sum()), "n_c": int((1-y).sum())}
             for nm, X in SP.items():
-                d_, de_, p_ = score(X[keep], y, np.random.default_rng(SEED))
+                if X.shape[1] == 0: continue   # vanilla runs have no residual (d_res 0)
+                X, yk = X[keep], y; ok = np.isfinite(X).all(1)
+                if not ok.all():                       # per-survey space: only stars that have the survey
+                    X, yk = X[ok], y[ok]; r[f"n_t_{nm}"] = int(yk.sum())
+                    if yk.sum() < 20 or (1-yk).sum() < 50: continue
+                d_, de_, p_ = score(X, yk, np.random.default_rng(SEED))
                 r[f"dens_{nm}"], r[f"densemp_{nm}"], r[f"probe_{nm}"] = d_, de_, p_
                 # shift/d measured IN THE SAME SPACE as the AUC it is meant to
                 # predict — otherwise the screen's predictor and its target live
                 # in different geometries.
-                cd_, sh_ = geom(X[keep], y)
+                cd_, sh_ = geom(X, yk)
                 r[f"cohen_d_{nm}"], r[f"shift_{nm}"] = cd_, sh_
             r["cohen_d"], r["shift_pct"] = r["cohen_d_sh+res"], r["shift_sh+res"]
             rows.append(r)
@@ -256,10 +272,10 @@ def main():
     df["n_over_p"] = (df.n_c / 2 / 24).round(1)   # controls per Mahalanobis dimension
     f = df[df.cond == "full"]
     print("\n=== shift% and density AUC IN THE SAME SPACE (cond=full) ===")
-    for nm in ("raw", "shared", "residual", "sh+res"):
+    for nm in [c[5:] for c in f if c.startswith("dens_")]:
         print(f"\n  --- {nm} ---")
         print(f[~f["pop"].str.startswith("NULL[")][
-            ["pop", "n_t", f"shift_{nm}", f"cohen_d_{nm}", f"dens_{nm}",
+            ["pop", f"n_t_{nm}" if f"n_t_{nm}" in f else "n_t", f"shift_{nm}", f"cohen_d_{nm}", f"dens_{nm}",
              f"probe_{nm}"]].round(3).to_string(index=False))
     nul = f[f["pop"].str.startswith("NULL[")]
     if len(nul):

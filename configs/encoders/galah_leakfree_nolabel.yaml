@@ -1,0 +1,79 @@
+# Leak-free GALAH encoder (sky_v1 split, set FAME_SKY_SPLIT). Base: configs/galah_abund.yaml (random weights already).
+# Changes: new exp_name/log_dir/postprocess_dir, ssl_weight 1.0 = no label loss in training or checkpoint selection.
+Data:
+  # Basics
+  log_dir: '${FAME_OUT}/logs/galah_leakfree_nolabel'
+  exp_name: 'galah_leakfree_nolabel'
+  model_name: "SpectralViT"
+  # Data
+  dataset: "SpectraDataset"
+  data_dir: '${FAME_DATA}/galah/data/hdf5'
+  spectra_dir: ''
+  batch_size: 128
+  num_epochs: 1000
+  # We resample from 4700 to 7900 with resample_step 1.55e-5 (native resolution)
+  # The length of this log arange is 14549
+  max_len: 14420
+  seq_len: 14420
+  continuum_norm: True
+  prediction_labels: ['TEFF', 'LOGG', 'FEH', 'VSINI',
+                      'MG_FE', 'SI_FE', 'CA_FE', 'TI_FE',
+                      'NA_FE', 'AL_FE',
+                      'MN_FE', 'NI_FE', 'CR_FE',
+                      'BA_FE', 'Y_FE']
+  use_meta: False
+  isotropy_max_iter: 10
+  meta_labels: []
+  target_norm: 'none'
+  load_checkpoint: False
+  masked_transform: False
+  ssl_weight: 1.0
+  postprocess_dir: '${FAME_OUT}/logs/galah_leakfree_nolabel/'
+  approach: "unimodal"
+  only_main_seq: False
+  mode: "train"
+  smoke_test: False
+  checkpoint_path: ''
+
+SpectralViT:
+  # Architecture parameters — identical to configs/galah.yaml
+  in_channels: 1
+  seq_len: 14420  # Should match Data.max_len
+  patch_size: 32
+  num_layers: 12
+  activation: "silu"
+
+  # Output parameters — head sized to the 15 prediction labels
+  output_dim: 15
+  num_quantiles: 5
+
+  # Optional parameters
+  dropout_p: 0.2
+  load_checkpoint: False
+  checkpoint_path: ''
+
+  # Additional ViT-specific parameters
+  mlp_ratio: 4
+  qkv_bias: True
+
+# The Conformer config is used by all models that need it (identical to galah.yaml)
+Conformer:
+  encoder: ["mhsa_pro", "conv", "ffn"]
+  timeshift: false
+  num_layers: 16
+  encoder_dim: 1024
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: "postnorm"
+  deepnorm: True
+
+Optimization:
+  max_lr:  2e-5
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: "adamw"
+  quantiles: [0.1,0.25,0.5,0.75,0.9]

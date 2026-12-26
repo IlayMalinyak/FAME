@@ -47,6 +47,8 @@ from multimodal_alignment.dataset import (
     MultimodalRecordDataset, collate_records, MODALITY_NAMES, CATALOG_LABELS,
     _resolve_catalog_col, _DERIVED_LABELS, AUX_DIM,
 )
+from util.paths import load_yaml
+from util.sky_split import align_split, ENV as SKY_ENV
 from multimodal_alignment.training.sampling import (
     ModalityPairBalancedSampler, subsample_indices,
     build_stratified_min1_subset, MixedModalitySampler,
@@ -97,8 +99,7 @@ def _allreduce_grads(params, world: int) -> None:
 
     CRITICAL for multi-node correctness: every rank MUST issue the same number
     of collectives, in the same order, or NCCL desyncs and the whole job hangs
-    until the 600s watchdog aborts it (job 62368 died exactly this way at
-    step ~935). With the n>=1 dataset, per-modality params (recon-decoder heads,
+    until the 600s watchdog aborts it. With the n>=1 dataset, per-modality params (recon-decoder heads,
     residual probes) only receive a grad when that modality appears in the LOCAL
     batch — so `if p.grad is not None` would skip a *different* subset on each
     rank → off-by-one collective counts → hang. Instead we all-reduce EVERY
@@ -323,8 +324,7 @@ def load_checkpoint(path: str, module, loss_module, optimizer, scheduler, scaler
 def load_exclude_star_ids(path: str) -> set[int]:
     """Star ids that must never be seen in training or validation.
 
-    Written for the held-out-edge transitivity experiment
-    (docs/fame_transitivity_experiments.md, Experiment 2): to test whether the
+    Written for the held-out-edge transitivity experiment: to test whether the
     shared space can carry a LAMOST label to a Kepler-only input through OTHER
     surveys, every star that carries BOTH Kepler and LAMOST is removed from the
     alignment run, so that edge is never observed. Kepler-only and LAMOST-only
@@ -527,6 +527,11 @@ def train_one_step(
         else:
             output = module(latents, mask, aux=aux)
 
+        target_shared = None
+        if ema_module is not None:
+            with torch.no_grad():
+                target_shared = ema_module(
+                    online_latents, mask, aux=aux).shared_tokens
         # v1 loss dispatch.
         if option == "A":
             losses = loss_module(output, catalog, CATALOG_LABELS)
@@ -536,17 +541,12 @@ def train_one_step(
             losses = loss_module(
                 output, catalog, CATALOG_LABELS,
                 learned_truth=learned_truth, v12_active=v12_active, q=q,
-                graph=graph,
+                graph=graph, target_shared=target_shared,
             )
         # v2 loss dispatch.
         elif option == "supervised":
             losses = loss_module(output, catalog, CATALOG_LABELS)
         elif option == "jepa":
-            target_shared = None
-            if ema_module is not None:
-                with torch.no_grad():
-                    target_shared = ema_module(
-                        online_latents, mask, aux=aux).shared_tokens
             losses = loss_module(
                 output, catalog, CATALOG_LABELS,
                 direction_selections=direction_selections,
@@ -556,7 +556,7 @@ def train_one_step(
             losses = loss_module(
                 output, catalog, CATALOG_LABELS,
                 learned_truth=learned_truth, v12_active=v12_active, q=q,
-                graph=graph,
+                graph=graph, target_shared=target_shared,
             )
         elif option == "dualformer":
             losses = loss_module(output, catalog, CATALOG_LABELS)
@@ -727,11 +727,31 @@ def train(config: dict, resume_from: str | None = None):
                 seed=int(subset_spec.get("seed", 42)),
                 exclude=exclude_idx or None,
             )
-        rng = np.random.RandomState(int(subset_spec.get("split_seed", 1)))
-        perm = rng.permutation(len(all_subset))
-        n_val = int(round(len(all_subset) * float(subset_spec.get("val_frac", 0.03))))
-        val_indices = [all_subset[i] for i in perm[:n_val]]
-        train_indices = [all_subset[i] for i in perm[n_val:]]
+        _sky = align_split(dataset.ids, all_subset)
+        if _sky is not None:
+            # leak-free retrain: sides come from the audited table, split_seed / val_frac are ignored
+            train_indices, val_indices = _sky
+        else:
+            rng = np.random.RandomState(int(subset_spec.get("split_seed", 1)))
+            perm = rng.permutation(len(all_subset))
+            n_val = int(round(len(all_subset) * float(subset_spec.get("val_frac", 0.03))))
+            val_indices = [all_subset[i] for i in perm[:n_val]]
+            train_indices = [all_subset[i] for i in perm[n_val:]]
+        if subset_spec.get("train_subsample") is not None:
+            # Data-scaling arms: a stratified sub-draw of the
+            # train split above, so the arm's stars are a SUBSET of the full
+            # draw (the leak-free probe excludes exactly that draw) and val is
+            # unchanged. Uniform without replacement, so the modality mix of
+            # the full train split is kept (re-running the stratified builder
+            # on this pool raised the unimodal share 14.7% -> 22.1% at 100k).
+            _tr = set(train_indices)
+            _rng = np.random.RandomState(int(subset_spec.get("seed", 42)))
+            train_indices = [train_indices[i] for i in np.sort(_rng.choice(
+                len(train_indices), int(subset_spec["train_subsample"]),
+                replace=False))]
+            assert set(train_indices) <= _tr
+            print(f"[train_subsample] {len(train_indices):,} of {len(_tr):,} "
+                  "train stars (nested; val unchanged)")
         val_subset = Subset(dataset, val_indices)
         train_kids = {int(dataset.ids[i]) for i in train_indices}
         n_uni = sum(1 for i in train_indices
@@ -743,11 +763,14 @@ def train(config: dict, resume_from: str | None = None):
               f"Val: {len(val_subset)}")
         train_sampler = MixedModalitySampler(
             dataset, train_indices,
-            uni_frac=float(subset_spec.get("uni_frac", 0.5)),
+            uni_frac=subset_spec.get("sampler_uni_frac", subset_spec.get("uni_frac", 0.5)),
             num_samples=(len(train_indices) // world_size if world_size > 1
                          else None),
             seed=config["seed"] + rank)
     else:
+        if os.environ.get(SKY_ENV):
+            raise SystemExit("[fatal] the sky split is wired for subset_spec runs only; "
+                             "splits_dir txt lists are random splits")
         # Load splits (gaia_source_id lists)
         train_kids = load_split_kids(config["splits_dir"], "train")
         val_kids = load_split_kids(config["splits_dir"], "val")
@@ -818,6 +841,8 @@ def train(config: dict, resume_from: str | None = None):
             L_self=int(lb.get("L_self", 0)),
             n_heads_self=int(lb.get("n_heads_self", 4)),
             fixed_decoder_queries=bool(lb.get("fixed_decoder_queries", False)),
+            separate_passes=bool(lb.get("separate_passes", False)),
+            aux_to_residual=bool(lb.get("aux_to_residual", False)),
         )
     # Optional supervision-target overrides from the YAML `alignment` block.
     # Absent → AlignmentConfig's dataclass defaults apply.
@@ -832,7 +857,8 @@ def train(config: dict, resume_from: str | None = None):
               "vicreg_smoothness", "smoothness_k", "smoothness_ref_labels",
               "smooth_graph", "smooth_eps", "smooth_density_path",
               "vicreg_measure", "smooth_graph_table_path",
-              "smooth_latent_count"):
+              "smooth_latent_count", "shared_coord_weight",
+              "residual_from_shared", "vicreg_expander_dim", "pair_objective", "jepa_target_standardize", "aux_as_modality", "aux_always_present", "jepa_shared_predictor", "jepa_token_invariance", "jepa_predictor_hidden_mult"):
         if config.get(k) is not None:
             target_kwargs[k] = config[k]
 
@@ -868,7 +894,7 @@ def train(config: dict, resume_from: str | None = None):
     # The backbone/latent_backbone paths handle aux internally and ignore this.
     aux_inject_dim = 0
     if (backbone_cfg is None and latent_backbone_cfg is None
-            and bool(config.get("aux_enabled", False))):
+            and bool(config.get("aux_enabled", False)) and not config.get("aux_as_modality")):
         aux_inject_dim = AUX_DIM
 
     alignment_config = AlignmentConfig(
@@ -930,24 +956,6 @@ def train(config: dict, resume_from: str | None = None):
         print(
             f"JEPA predictor: {config.get('jepa_predictor_type', 'mlp')}"
         )
-        # Momentum (EMA) target encoder. Without it the target is the online
-        # net's own token with a stop-grad and the objective has NO
-        # anti-collapse term at all — `s_i = const` is its global minimum, and
-        # align_vanilla_jepa duly collapsed (R@1 0.0002). 0 / null keeps that
-        # legacy behavior; >0 is the canonical I-JEPA recipe.
-        ema_base = float(config.get("jepa_ema_momentum", 0.0) or 0.0)
-        if ema_base > 0.0:
-            import copy as _copy
-            ema_module = _copy.deepcopy(module).to(device)
-            for p in ema_module.parameters():
-                p.requires_grad_(False)
-            ema_module.eval()
-            ema_final = config.get("jepa_ema_momentum_final")
-            print(f"JEPA EMA target encoder: momentum {ema_base}"
-                  + (f" -> {ema_final} (cosine)" if ema_final else " (constant)"))
-        else:
-            print("JEPA EMA target encoder: DISABLED (self-target + stop-grad; "
-                  "no anti-collapse term)")
         print("Running direction selection (Algorithm 1) for JEPA...")
         directions = run_direction_selection(dataset, train_kids, config, device)
         direction_selections = directions
@@ -969,6 +977,26 @@ def train(config: dict, resume_from: str | None = None):
         ).to(device)
     else:
         raise ValueError(f"Unknown option: {option}")
+
+    if option == "jepa" or getattr(loss_module, "predictors", None) is not None:
+        # Momentum (EMA) target encoder. Without it the target is the online
+        # net's own token with a stop-grad and the objective has NO
+        # anti-collapse term at all — `s_i = const` is its global minimum, and
+        # align_vanilla_jepa duly collapsed (R@1 0.0002). 0 / null keeps that
+        # legacy behavior; >0 is the canonical I-JEPA recipe.
+        ema_base = float(config.get("jepa_ema_momentum", 0.0) or 0.0)
+        if ema_base > 0.0:
+            import copy as _copy
+            ema_module = _copy.deepcopy(module).to(device)
+            for p in ema_module.parameters():
+                p.requires_grad_(False)
+            ema_module.eval()
+            ema_final = config.get("jepa_ema_momentum_final")
+            print(f"JEPA EMA target encoder: momentum {ema_base}"
+                  + (f" -> {ema_final} (cosine)" if ema_final else " (constant)"))
+        else:
+            print("JEPA EMA target encoder: DISABLED (self-target + stop-grad; "
+                  "no anti-collapse term)")
 
     # Inverse-frequency modality-pair weights for the VICReg loss (Option C /
     # vicreg) — derived from the pair-balanced sampler's frequency table so the
@@ -1228,6 +1256,8 @@ def train(config: dict, resume_from: str | None = None):
     # Residual masked-recon SSL term column (no-op when recon disabled).
     if recon_decoder is not None:
         loss_fields.append("recon")
+    if float(config.get("shared_coord_weight", 0.0) or 0.0) > 0.0:
+        loss_fields.append("shared_coord")
     # eps-graph diagnostics (alpha=1 study): only in the eps_* modes so every
     # existing config keeps its CSV schema.
     if (option in ("C", "vicreg")
@@ -1635,6 +1665,14 @@ def train(config: dict, resume_from: str | None = None):
                 epoch, global_step, best_val_loss, patience_counter, config,
                 ema_module=ema_module,
             )
+            # Named snapshots (0-based `epoch`, as in val_losses.csv). Default off.
+            if epoch in (config.get("save_epochs") or ()):
+                save_checkpoint(
+                    str(log_dir / f"checkpoint_ep{epoch}.pt"),
+                    module, loss_module, optimizer, scheduler, scaler,
+                    epoch, global_step, best_val_loss, patience_counter, config,
+                    ema_module=ema_module,
+                )
 
     train_logger.close()
     val_logger.close()
@@ -1650,8 +1688,7 @@ def train(config: dict, resume_from: str | None = None):
     # Sync + tear down the process group BEFORE the (rank-0-only, multi-minute)
     # Stage 2 eval. If non-main ranks instead waited on an NCCL barrier while
     # rank 0 evaluated, that wait blows the 600s NCCL watchdog and SIGABRTs them
-    # (job 62377 died this way: training finished cleanly, then the post-eval
-    # token-extraction + checks took >10min and the 15 idle ranks aborted).
+    # (the post-eval token extraction + checks can take >10 min).
     # Stage 2 is single-rank inference and issues no collectives, so it is safe
     # to run after teardown; the other ranks just fall through and exit.
     if world_size > 1:
@@ -1665,7 +1702,9 @@ def train(config: dict, resume_from: str | None = None):
     # shared-token effective rank) and the shared-embedding UMAP. Best-effort —
     # an eval failure must not change the training job's exit code.
     best_ckpt = log_dir / "best_checkpoint.pt"
-    if is_main and best_ckpt.exists():
+    if os.environ.get("FAME_SKIP_POST_EVAL"):  # its concept recovery is OOM-killed at 100G, which fails the job
+        print("[post-eval] skipped (FAME_SKIP_POST_EVAL)")
+    elif is_main and best_ckpt.exists():
         print("\n[post-eval] running Stage 2 evaluation on best_checkpoint.pt ...")
         try:
             from multimodal_alignment.evaluation.evaluate_alignment import evaluate as _evaluate
@@ -1726,9 +1765,7 @@ def main():
     config["option"] = args.option
 
     if args.config:
-        import yaml
-        with open(args.config) as f:
-            file_config = yaml.safe_load(f)
+        file_config = load_yaml(args.config)
         if "training" in file_config:
             config.update(file_config["training"])
         if "alignment" in file_config:
@@ -1748,7 +1785,8 @@ def main():
                        "vicreg_smoothness", "smoothness_k", "smoothness_ref_labels",
                        "smooth_graph", "smooth_eps", "smooth_density_path",
                        "vicreg_measure", "smooth_graph_table_path",
-                       "smooth_latent_count",
+                       "smooth_latent_count", "shared_coord_weight",
+                       "residual_from_shared", "vicreg_expander_dim", "pair_objective", "jepa_target_standardize", "aux_as_modality", "aux_always_present", "jepa_shared_predictor", "jepa_token_invariance", "jepa_predictor_hidden_mult",
                        "shared_targets", "modality_specific_targets",
                        "v12"]:
                 if k in file_config["alignment"]:

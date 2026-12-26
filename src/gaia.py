@@ -30,8 +30,10 @@ from nn.train import *
 from nn.utils import init_model, load_checkpoints_ddp, load_scheduler
 from nn.optim import QuantileLoss, CQR
 from util.utils import *
+from util.sky_split import sky_frames
 from util.scalars import *
 from postprocess.unimodal import postprocess_spectra, plot_reconstruction
+from util.paths import FAME_DATA, FAME_OUT, REPO, load_yaml
 
 MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
             'MultiTaskRegressor': MultiTaskRegressor, 'SpectralViT': SpectralViT,
@@ -40,10 +42,18 @@ MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
             'SpectralUNetAxial': SpectralUNetAxial,
            'CNNEncoderDecoder': CNNEncoderDecoder,}
 
-def get_dfs(filter_df=True, n_samples=None):
-    cat_path = '/home/ilay.kamai/work/gaia/dataset_catalog.pkl'
+# Optional overrides (unset = the $FAME_DATA / repo defaults):
+#   GAIA_DATA_ROOT  folder holding hdf5_consolidated/, dataset_catalog.pkl, multimodal_df_min1.parquet
+#   GAIA_CONFIG     yaml to use instead of configs/encoders/gaia_leakfree.yaml
+#   GAIA_LOG_DIR    where run folders are written
+#   GAIA_MAX_ITER   cap on batches per epoch (smoke test only)
+GAIA_DATA_ROOT = os.environ.get("GAIA_DATA_ROOT")
+
+
+def get_dfs(filter_df=True, n_samples=None, train_frac=1.0, val_frac=1.0, train_repeat=1):
+    cat_path = f'{GAIA_DATA_ROOT}/dataset_catalog.pkl' if GAIA_DATA_ROOT else f'{FAME_DATA}/gaia/dataset_catalog.pkl'
     if not os.path.exists(cat_path):
-        cat_path = '/home/ilay.kamai/work/gaia/dataset_catalog.csv'
+        cat_path = f'{FAME_DATA}/gaia/dataset_catalog.csv'
     
     print(f"Loading GAIA catalog from {cat_path}...")
     if cat_path.endswith('.pkl'):
@@ -67,7 +77,10 @@ def get_dfs(filter_df=True, n_samples=None):
             gaia_catalog = gaia_catalog.rename(columns={old_col: new_col})
             
     # Merge with Multimodal catalog to get higher-fidelity labels (LAMOST/APOGEE fallbacks)
-    multi_path = '/home/ilay.kamai/work/multimodal/multimodal_df_min1.parquet'
+    multi_path = (f'{GAIA_DATA_ROOT}/multimodal_df_min1.parquet' if GAIA_DATA_ROOT
+                  else f'{FAME_DATA}/multimodal/multimodal_df_min1.parquet')
+    if GAIA_DATA_ROOT and not os.path.exists(multi_path):
+        raise FileNotFoundError(f"{multi_path}: the label fallback merge changes the catalogue, do not skip it")
     if os.path.exists(multi_path):
         print(f"Merging with multimodal catalog from {multi_path} to improve label coverage...")
         # Load only necessary columns from multimodal catalog
@@ -127,8 +140,25 @@ def get_dfs(filter_df=True, n_samples=None):
         gaia_catalog = gaia_catalog.sample(n_samples)
     
     # Split the data
-    train_df, val_df = train_test_split(gaia_catalog, test_size=0.2, random_state=1234)
-    test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
+    _sky = sky_frames(gaia_catalog, 'gaia', 'source_id')
+    if _sky is not None:
+        train_df, val_df, test_df = _sky
+    else:
+        train_df, val_df = train_test_split(gaia_catalog, test_size=0.2, random_state=1234)
+        test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
+    # Data scaling: seeded subsample of the training (and validation) rows AFTER the published
+    # split, so test is unchanged and every subset is drawn from the published training set.
+    if train_frac < 1.0:
+        n0 = len(train_df); train_df = train_df.sample(frac=float(train_frac), random_state=1234)
+        print(f"[get_dfs] train_frac={train_frac}: training split {n0} -> {len(train_df)} rows")
+    if val_frac < 1.0:
+        n0 = len(val_df); val_df = val_df.sample(frac=float(val_frac), random_state=1234)
+        print(f"[get_dfs] val_frac={val_frac}: validation split {n0} -> {len(val_df)} rows")
+    # Each epoch pays a fixed loader warm-up (~25-40 s), so a tiny subset is repeated to keep the epoch length (and
+    # the meaning of patience, in steps) equal across fractions. Same rows, r passes per epoch.
+    if int(train_repeat) > 1:
+        train_df = pd.concat([train_df] * int(train_repeat), ignore_index=True)
+        print(f"[get_dfs] train_repeat={train_repeat}: {len(train_df)} rows per epoch")
 
     return train_df, val_df, test_df
 
@@ -141,10 +171,10 @@ def get_dataset(df, transforms, args):
                             labels=args.prediction_labels)
 
 def get_model(args, args_dir):
-    model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+    model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
     if args.use_meta:
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-    conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+    conformer_args = Container(**load_yaml(args_dir)['Conformer'])
     model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
     model = init_model(model, model_args)
     model_args_dict = {'model_args': model_args.__dict__,
@@ -153,7 +183,8 @@ def get_model(args, args_dir):
 
 def test_dataset_samples(dataset, num_iters=100):
     print("Testing data loader logic and plotting samples...")
-    save_dir = '/home/ilay.kamai/work/MultiDESA/images'
+    save_dir = (f'{os.environ["GAIA_LOG_DIR"]}/images' if os.environ.get("GAIA_LOG_DIR")
+                else f'{FAME_OUT}/images')
     os.makedirs(save_dir, exist_ok=True)
     
     for i in range(num_iters):
@@ -199,8 +230,12 @@ def test_dataset_samples(dataset, num_iters=100):
 
 if __name__ == "__main__":
     local_rank, world_size, gpus_per_node = setup()
-    args_dir = '/home/ilay.kamai/work/MultiDESA/configs/gaia.yaml'
-    data_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Data'])
+    args_dir = os.environ.get("GAIA_CONFIG", f'{REPO}/configs/encoders/gaia_leakfree.yaml')
+    data_args = Container(**load_yaml(args_dir)['Data'])
+    if GAIA_DATA_ROOT:
+        data_args.data_dir = f'{GAIA_DATA_ROOT}/hdf5_consolidated'
+    if os.environ.get("GAIA_LOG_DIR"):
+        data_args.log_dir = os.environ["GAIA_LOG_DIR"]
     # If loading checkpoint, use its directory as log_dir
     if data_args.load_checkpoint and hasattr(data_args, 'checkpoint_path') and data_args.checkpoint_path:
         checkpoint_dir = os.path.dirname(data_args.checkpoint_path)
@@ -213,7 +248,9 @@ if __name__ == "__main__":
         os.makedirs(f"{data_args.log_dir}/{current_date}", exist_ok=True)
         data_args.log_dir = f"{data_args.log_dir}/{current_date}"
     
-    train_df, val_df, test_df = get_dfs(filter_df=False)
+    train_df, val_df, test_df = get_dfs(filter_df=False, train_frac=float(getattr(data_args, 'train_frac', 1.0)),
+                                        val_frac=float(getattr(data_args, 'val_frac', 1.0)),
+                                        train_repeat=int(getattr(data_args, 'train_repeat', 1)))
     # GAIA BP-RP is already relatively clean; avoid wavelength slicing for now.
     # We use RobustScaler to individually center and normalize the raw flux (which is very small)
     # based on the IQR, without destroying relative shape features.
@@ -263,7 +300,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters gaia model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
     loss_fn = CQR(quantiles=optim_args.quantiles, reduction='none')
     ssl_loss_fn = torch.nn.MSELoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=float(optim_args.max_lr), weight_decay=float(optim_args.weight_decay))
@@ -276,7 +313,10 @@ if __name__ == "__main__":
                             log_path=data_args.log_dir, range_update=None,
                                     accumulation_step=1, max_iter=np.inf, w_name='snr',
                                     meta_names=data_args.meta_labels, use_meta=data_args.use_meta,
-                             exp_name=f'{data_args.exp_name}_{data_args.model_name}',) 
+                             exp_name=f'{data_args.exp_name}_{data_args.model_name}',
+                             ssl_weight=float(getattr(data_args, 'ssl_weight', 0.5)))   # 1.0 = SSL only (no label loss)
+    if os.environ.get("GAIA_MAX_ITER"):
+        trainer.max_iter = trainer.val_max_iter = int(os.environ["GAIA_MAX_ITER"])
 
     complete_config = {
     "data_args": data_args.__dict__,
@@ -297,7 +337,7 @@ if __name__ == "__main__":
 
     if data_args.mode == 'train':
         fit_res = trainer.fit(num_epochs=data_args.num_epochs, device=local_rank,
-                            early_stopping=40, best='loss', conf=True) 
+                            early_stopping=int(getattr(data_args, 'early_stopping', None) or 40), best='loss', conf=True) 
         if local_rank == 0:
             output_filename = f'{data_args.log_dir}/{data_args.exp_name}_{data_args.model_name}_results.json'
             with open(output_filename, "w") as f:
@@ -375,7 +415,7 @@ if __name__ == "__main__":
                 
             try:
                 import sys
-                sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                sys.path.append(f'{REPO}/analysis')
                 from analyze_svd_features import run_svd_analysis
                 
                 run_svd_analysis(
@@ -402,9 +442,9 @@ if __name__ == "__main__":
                 import traceback
                 traceback.print_exc()
 
-            # Isotropy Analysis (SIGReg)
+            # Isotropy Analysis
             try:
-                sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                sys.path.append(f'{REPO}/analysis')
                 from analyze_isotropy import run_isotropy_analysis
                 
                 run_isotropy_analysis(

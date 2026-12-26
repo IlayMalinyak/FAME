@@ -35,10 +35,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from astropy.table import Table
+from util.paths import FAME_DATA
 
-GALAH_PATH = "/home/users/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits"
-APOGEE_PATH = "/home/users/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv"
-MASTER_MIN2 = "/home/users/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+GALAH_PATH = f"{FAME_DATA}/galah/data/galah_dr4_allstar_240705.fits"
+APOGEE_PATH = f"{FAME_DATA}/apogee/allStar-dr17-synspec_rev1.csv"
+MASTER_MIN2 = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 OUT_DEFAULT = Path(__file__).resolve().parent / "vsini_dataset.parquet"
 
 # APOGEE allStar carries no per-star vsini error → systematic floor

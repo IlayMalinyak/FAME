@@ -34,6 +34,7 @@ from matplotlib.ticker import MaxNLocator
 
 from multimodal_alignment.analysis.flow_line_eval import FLOW, apogee_wave, load_labels
 from multimodal_alignment.analysis.flow_plot_arms import ARM, INK, MUTED, TARGETS, setup
+from util.paths import FAME_OUT
 
 # Half-width of the wide context panel, in Angstrom. APOGEE H-band pixels are ~6x
 # wider than GALAH's, so the same number of Angstrom shows ~6x fewer lines.
@@ -83,7 +84,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path,
                     default=Path(os.environ.get(
                         "FINAL_FIGS_DIR",
-                        "/home/ilay.kamai/work/multimodal_astro/plots/final_figs")))
+                        f"{FAME_OUT}/plots/final_figs")))
     a = ap.parse_args()
     plt = setup()
     # Bigger and BOLD throughout -- this figure is printed at column width, where the

@@ -1499,13 +1499,10 @@ class _BYOLMixin:
     def _build_byol(self, feat, loss_cfg, online_named):
         jph = int(loss_cfg.get('jepa_proj_hidden', 256))
         jpd = int(loss_cfg.get('jepa_proj_dim', 128))
-        # predictor hidden defaults to the projector hidden (Athena; = 256 = AIRCC's
-        # literal default whenever jepa_proj_hidden is left at its default).
+        # predictor hidden defaults to the projector hidden.
         jpr = int(loss_cfg.get('jepa_predictor_hidden', jph))
         # JEPA projector/predictor activation (Loss.jepa_activation: relu|gelu).
-        # Default GELU for new runs (user decision at the 2026-10 Athena<-AIRCC merge).
-        # Athena's pre-merge JEPA runs (eddc0fc vanilla, NoiseJepa, TraitJepa) used
-        # ReLU(inplace=True); their configs pin `jepa_activation: relu` to reproduce.
+        # Default GELU; older JEPA runs used ReLU(inplace=True) and pin `jepa_activation: relu`.
         # Parameter-free, so checkpoints from either activation load unchanged.
         jact = str(loss_cfg.get('jepa_activation', 'gelu')).lower()
         if jact not in ('relu', 'gelu'):
@@ -1526,15 +1523,10 @@ class _BYOLMixin:
         pairs.append(('jepa_projector', 'jepa_target_projector'))
         self._byol_pairs = pairs
         self.m_base = float(loss_cfg.get('jepa_ema_momentum', 0.996))
-        # MERGE-DECISION: AIRCC defaulted m_final to 1.0 (cosine ramp ON whenever the
-        # trainer sets a horizon); Athena (9a7f9d2) defaulted it to the base momentum
-        # (ramp OFF unless jepa_ema_momentum_final is set = byte-parity with prior JEPA
-        # runs, e.g. tess_arch_vanilla_jepa_w448_100ep). Every AIRCC jepa/byol config
-        # and generator sets jepa_ema_momentum_final: 1.0 explicitly, so the Athena
-        # default changes no existing run on either side.
+        # m_final defaults to the base momentum: the cosine EMA ramp is off unless
+        # jepa_ema_momentum_final is set (configs that want the ramp set it to 1.0).
         self.m_final = float(loss_cfg.get('jepa_ema_momentum_final', self.m_base))
-        # Athena-side names for the same quantities (Athena src/tess_causal.py ramp
-        # guard + tests/test_jepa_vanilla.py read these).
+        # Alternative names for the same quantities, read by the trainer's ramp guard.
         self.jepa_ema_momentum = self.jepa_ema_momentum_base = self.m_base
         self.jepa_ema_momentum_final = self.m_final
         self.jepa_symmetric = bool(loss_cfg.get('jepa_symmetric', False))
@@ -1665,7 +1657,7 @@ class LatentCausalV2HeavyNoAttn(_BYOLMixin, nn.Module):
             branch_ch = in_ch
         self.stem_ch = branch_ch   # recon-target channel dim (= raw in_ch when no stem)
 
-        # ── Witness feed (docs/tess_witness_instrument_step0.md): the instrument
+        # ── Witness feed: the instrument
         # branch additionally sees the per-(sector, healpix) common-mode template
         # concatenated as extra input channels — [anchor ‖ template] — so z_inst
         # can represent the anchor's OWN systematics component (CPM-in-latent-
@@ -2112,8 +2104,7 @@ class LatentCausalV2HeavyNoAttn(_BYOLMixin, nn.Module):
 
 class TraitJepaModel(nn.Module):
     """TraitJEPA: latent-factorization certificate for the CROSS-SECTOR-shared
-    correlated nuisance (docs/trait_jepa_arm.md; supersedes NoiseJepaModel's
-    input-space design after user review 2026-08-26).
+    correlated nuisance (supersedes NoiseJepaModel's input-space design).
 
     DIAGNOSIS. Every causal arm certifies the sector-specific common mode with
     same-sector negatives — all fail, because the binding nuisance is the
@@ -2325,8 +2316,7 @@ class TraitJepaModel(nn.Module):
 class NoiseJepaModel(nn.Module):
     """NoiseJEPA: physics JEPA + two-head nuisance certificate + input-space cleaning.
 
-    The third arm of the CP program (docs/noisejepa_arm.md; design adjudicated
-    2026-08-25, pairs-testbed P3d + Stage-0 lessons):
+    The third arm of the CP program:
 
       PHYSICS branch = byte-identical to the vanilla-JEPA arm (SingleBackboneModel
         baseline_mode='jepa'): W448 backbone -> projector -> predictor, BYOL loss
@@ -2711,12 +2701,10 @@ class SingleBackboneModel(_BYOLMixin, nn.Module):
         # and the probed z on the CLEAN anchor.
         self.aug_scope = (config.get('NoiseAug', {}) or {}).get(
             'scope', 'contrastive_only')
-        # MERGE-DECISION: which POSITIVE the degraded anchor is paired with. AIRCC
-        # (c26e9b4) uses the DEGRADED positive (physical_phys) for every SSL/JEPA/
-        # VICReg term — the same pairing the causal physics branch uses on both
-        # sides; Athena (f3562cc) paired the degraded anchor with the CLEAN positive.
-        # Default = AIRCC; NoiseAug.single_backbone_clean_positive: true restores the
-        # Athena pairing (needed to reproduce tess_arch_vanilla_loggprot_w448_hybrid_augv1).
+        # Which POSITIVE the degraded anchor is paired with. Default: the DEGRADED
+        # positive (physical_phys) for every SSL/JEPA/VICReg term, the same pairing the
+        # causal physics branch uses on both sides; NoiseAug.single_backbone_clean_positive:
+        # true pairs the degraded anchor with the CLEAN positive instead.
         self.clean_positive = bool((config.get('NoiseAug', {}) or {}).get(
             'single_backbone_clean_positive', False))
 
@@ -2735,6 +2723,19 @@ class SingleBackboneModel(_BYOLMixin, nn.Module):
             raise ValueError(f"vicreg_measure={self.vicreg_measure!r}")
 
         self.output_dim = feat
+
+        # Reconstruction control (is the Kepler gain the split or the recon
+        # loss?): the SAME Decoder and target as the no-stem causal arm
+        # (LatentCausalV2HeavyNoAttn, use_stem false) - pooled raw anchor [B, C_in]
+        # from z, fed to both decoder inputs since there is one embedding. Opt-in, so
+        # the existing configs (lambda_reconstruction 1.0, never used here) and their
+        # checkpoints are unchanged.
+        self.decoder = None
+        if bool(loss_cfg.get('single_backbone_recon', False)):
+            self.lambda_reconstruction = float(loss_cfg.get('lambda_reconstruction', 1.0))
+            in_ch = int(config['DoubleInputRegressor'].get('in_channels', 4))
+            hidden = int(config.get('LatentCausal', {}).get('latent_decoder_hidden', feat))
+            self.decoder = Decoder(in_ch, hidden, feat)
 
     @staticmethod
     def _pool(o):
@@ -2787,9 +2788,8 @@ class SingleBackboneModel(_BYOLMixin, nn.Module):
                                                              if anchor_phys is not None
                                                              else anchor)).float())
                 inv_term = 0.5 * (inv_term + self._byol_loss(pred_r, tgt_r))
-            # MERGE-DECISION: collapse-alarm hinge on the online anchor embedding z
-            # (Athena eddc0fc; same as NoiseJepa/TraitJepa) rather than on the
-            # predictor output (AIRCC c26e9b4, still used by the causal 'byol' arm).
+            # Collapse-alarm hinge on the online anchor embedding z (as in
+            # NoiseJepa/TraitJepa) rather than on the predictor output (the causal 'byol' arm).
             # Only the logged duality_var differs while Loss.lambda_var = 0 (every
             # existing jepa config); it becomes a loss change if lambda_var > 0.
             var_term = self._var_hinge(z)
@@ -2825,6 +2825,12 @@ class SingleBackboneModel(_BYOLMixin, nn.Module):
 
         pred_physics = self.physics_head(z.float()) if self.physics_head is not None else None
 
+        reconstruction_loss = zero
+        if self.decoder is not None:
+            reconstruction_loss = F.mse_loss(self.decoder(z, z, None, None).float(),
+                                             anchor.mean(dim=2).float())
+            loss = loss + self.lambda_reconstruction * reconstruction_loss
+
         # VICReg scale anchor on the probed embedding — see
         # LatentCausalV2HeavyNoAttn. Off by default (lambda 0.0).
         var_term_vc = cov_term_vc = zero
@@ -2849,7 +2855,7 @@ class SingleBackboneModel(_BYOLMixin, nn.Module):
             'loss': loss,
             'physics_loss': ssl_loss,
             'instrument_loss': zero,
-            'reconstruction_loss': zero,
+            'reconstruction_loss': reconstruction_loss,
             'orthogonal_loss': zero,
             'duality_diff': inv_term,
             'duality_var': var_term,

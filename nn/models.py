@@ -118,7 +118,7 @@ class ConvBlock(nn.Module):
     )
     # Default True preserves the skip-connection topology used by tess_causal_v2 /
     # causal_faithful checkpoints. Set use_skip_connection=False to match the
-    # pre-2026-04 architecture (canonical Kepler 2026-02-12 ckpt has no skip keys).
+    # earlier architecture (older Kepler checkpoints have no skip keys).
     use_skip = getattr(args, 'use_skip_connection', True)
     if use_skip and in_channels != out_channels:
         self.skip_connection = nn.Sequential(

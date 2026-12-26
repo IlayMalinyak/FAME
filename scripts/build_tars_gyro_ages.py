@@ -41,9 +41,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from util.paths import FAME_DATA
 
-TARS_PATH   = "/home/ilay.kamai/work/tess/catalogs/TARS.feather"
-MASTER_PATH = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+TARS_PATH   = f"{FAME_DATA}/tess/catalogs/TARS.feather"
+MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 
 # --------------------------------------------------------------- worker globals
 _AGE_GRID: np.ndarray | None = None

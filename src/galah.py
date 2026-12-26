@@ -30,8 +30,10 @@ from nn.train import *
 from nn.utils import init_model
 from nn.optim import CQR
 from util.utils import *
+from util.sky_split import sky_frames
 from util.scalars import *
 from postprocess.unimodal import postprocess_spectra, plot_reconstruction
+from util.paths import FAME_DATA, FAME_OUT, REPO, load_yaml
 
 MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
             'MultiTaskRegressor': MultiTaskRegressor, 'SpectralViT': SpectralViT,
@@ -41,7 +43,7 @@ MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
            'CNNEncoderDecoder': CNNEncoderDecoder,}
 
 def get_dfs(filter_df=True, n_samples=None, labels=None):
-    cat_path = '/home/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits'
+    cat_path = f'{FAME_DATA}/galah/data/galah_dr4_allstar_240705.fits'
     
     print(f"Loading GALAH ALLSTAR catalog from {cat_path}...")
     
@@ -78,7 +80,7 @@ def get_dfs(filter_df=True, n_samples=None, labels=None):
     # ---------------------------------------------------------
     # QUICK SCAN TO ONLY INCLUDE SAMPLES WE HAVE DOWNLOADED
     # ---------------------------------------------------------
-    hdf5_dir = '/home/ilay.kamai/work/galah/data/hdf5'
+    hdf5_dir = f'{FAME_DATA}/galah/data/hdf5'
     h5_files = glob.glob(os.path.join(hdf5_dir, '*.h5'))
     available_sobject_ids = set()
     if not h5_files:
@@ -157,8 +159,12 @@ def get_dfs(filter_df=True, n_samples=None, labels=None):
         galah_catalog = galah_catalog.sample(n_samples)
     
     # Split the data
-    train_df, val_df = train_test_split(galah_catalog, test_size=0.2, random_state=1234)
-    test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
+    _sky = sky_frames(galah_catalog, 'galah', 'sobject_id', renorm=('SNR_norm',))
+    if _sky is not None:
+        train_df, val_df, test_df = _sky
+    else:
+        train_df, val_df = train_test_split(galah_catalog, test_size=0.2, random_state=1234)
+        test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
 
     return train_df, val_df, test_df
 
@@ -176,7 +182,7 @@ def get_dataset(df, transforms, args):
                             labels=args.prediction_labels)
 
 def get_model(args, args_dir):
-    model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+    model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
     resume_ckpt = getattr(args, 'resume_ckpt', '')
     if resume_ckpt:
         # Spot-requeue warm resume: load the interrupted run's best weights
@@ -185,7 +191,7 @@ def get_model(args, args_dir):
         model_args.checkpoint_path = resume_ckpt
     if args.use_meta:
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-    conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+    conformer_args = Container(**load_yaml(args_dir)['Conformer'])
     model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
     model = init_model(model, model_args)
     model_args_dict = {'model_args': model_args.__dict__,
@@ -194,7 +200,7 @@ def get_model(args, args_dir):
 
 def test_dataset_samples(dataset, num_iters=100):
     print("Testing data loader logic and plotting samples...")
-    save_dir = '/home/ilay.kamai/work/MultiDESA/images'
+    save_dir = f'{FAME_OUT}/images'
     os.makedirs(save_dir, exist_ok=True)
     
     for i in range(num_iters):
@@ -243,7 +249,7 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('config', nargs='?',
-                        default='/home/ilay.kamai/work/MultiDESA/configs/galah.yaml')
+                        default=f'{REPO}/configs/encoders/galah_leakfree.yaml')
     parser.add_argument('--resume-ckpt', default=os.environ.get('RESUME_CKPT', ''))
     cli = parser.parse_args()
     args_dir = cli.config
@@ -253,7 +259,7 @@ if __name__ == "__main__":
          print(f"Missing {args_dir}, please create it before running.")
          exit(1)
 
-    data_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Data'])
+    data_args = Container(**load_yaml(args_dir)['Data'])
     data_args.resume_ckpt = ''
 
     if cli.resume_ckpt and os.path.exists(cli.resume_ckpt):
@@ -331,7 +337,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters galah model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
     loss_fn = CQR(quantiles=optim_args.quantiles, reduction='none')
     ssl_loss_fn = torch.nn.MSELoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=float(optim_args.max_lr), weight_decay=float(optim_args.weight_decay))
@@ -342,7 +348,8 @@ if __name__ == "__main__":
                         scheduler=None, train_dataloader=train_dataloader,
                         val_dataloader=val_dataloader, device=local_rank, num_quantiles=len(optim_args.quantiles),
                             log_path=data_args.log_dir, range_update=None,
-                                    accumulation_step=1, max_iter=np.inf, w_name='snr',
+                                    accumulation_step=1, max_iter=float(os.environ.get('MAX_ITER', 'inf')), w_name='snr',   # MAX_ITER = smoke cap, batches per epoch
+                                    ssl_weight=float(getattr(data_args, 'ssl_weight', 0.5)),   # 1.0 = SSL only (no label loss)
                                     meta_names=data_args.meta_labels, use_meta=data_args.use_meta,
                                     # Opt-in: drop gap/pad pixels from the reconstruction loss.
                                     # GALAH pads with pad_gaps=True/fill_value=0 over the full
@@ -477,7 +484,7 @@ if __name__ == "__main__":
 
             try:
                 import sys
-                sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                sys.path.append(f'{REPO}/analysis')
                 from analyze_svd_features import run_svd_analysis
 
                 run_svd_analysis(
@@ -504,9 +511,9 @@ if __name__ == "__main__":
                 import traceback
                 traceback.print_exc()
 
-            # Isotropy Analysis (SIGReg)
+            # Isotropy Analysis
             try:
-                sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                sys.path.append(f'{REPO}/analysis')
                 from analyze_isotropy import run_isotropy_analysis
 
                 run_isotropy_analysis(

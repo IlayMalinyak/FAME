@@ -62,6 +62,8 @@ from scipy.spatial import cKDTree
 from multimodal_alignment.dataset import (
     MODALITY_NAMES, MultimodalRecordDataset, _resolve_catalog_col,
     normalize_label)
+from util.paths import load_yaml
+from util.sky_split import align_split, ENV as SKY_ENV
 from multimodal_alignment.training.sampling import (
     MixedModalitySampler, build_stratified_min1_subset)
 from multimodal_alignment.training.train_alignment import load_exclude_star_ids
@@ -133,14 +135,20 @@ def sampler_measure(dataset, cfg: dict):
         all_subset = build_stratified_min1_subset(
             dataset, size=int(sz), uni_frac=float(spec.get("uni_frac", 0.5)),
             seed=int(spec.get("seed", 42)), exclude=exclude_idx or None)
-    rng = np.random.RandomState(int(spec.get("split_seed", 1)))
-    perm = rng.permutation(len(all_subset))
-    n_val = int(round(len(all_subset) * float(spec.get("val_frac", 0.03))))
-    val_indices = [all_subset[i] for i in perm[:n_val]]
-    train_indices = [all_subset[i] for i in perm[n_val:]]
-    uni_frac = float(spec.get("uni_frac", 0.5))
-    sampler = MixedModalitySampler(dataset, train_indices, uni_frac=uni_frac,
+    _sky = align_split(dataset.ids, all_subset)
+    if _sky is not None:
+        # leak-free retrain: sides come from the audited table, split_seed / val_frac are ignored
+        train_indices, val_indices = _sky
+    else:
+        rng = np.random.RandomState(int(spec.get("split_seed", 1)))
+        perm = rng.permutation(len(all_subset))
+        n_val = int(round(len(all_subset) * float(spec.get("val_frac", 0.03))))
+        val_indices = [all_subset[i] for i in perm[:n_val]]
+        train_indices = [all_subset[i] for i in perm[n_val:]]
+    sampler = MixedModalitySampler(dataset, train_indices,
+                                   uni_frac=spec.get("sampler_uni_frac", spec.get("uni_frac", 0.5)),
                                    num_samples=None, seed=int(cfg["seed"]))
+    uni_frac = sampler.uni_frac
     N = sampler.num_samples
     has_uni = sampler.uni_pos.size > 0
     has_multi = sampler.multi_pos.size > 0
@@ -303,6 +311,10 @@ def main():
                          "written to the artifact). Default count10 = smallest "
                          "eps whose weighted-median expected in-batch neighbour "
                          "count reaches 10, floored at the literal ref-8NN eps.")
+    ap.add_argument("--eps", type=float, default=None,
+                    help="adopt exactly this eps instead of --eps-rule (the "
+                         "candidates are still computed and written). For "
+                         "bandwidth-sensitivity arms, e.g. eps0/2 and 2*eps0.")
     ap.add_argument("--batch-size", type=int, default=None,
                     help="training batch size (default: config batch_size)")
     ap.add_argument("--replay-batches", type=int, default=400)
@@ -316,8 +328,7 @@ def main():
     if cfg_path.suffix == ".json":
         cfg = json.load(open(cfg_path))
     else:
-        import yaml
-        fc = yaml.safe_load(open(cfg_path))
+        fc = load_yaml(cfg_path)
         cfg = dict(fc.get("training", {}))
     B = int(args.batch_size or cfg["batch_size"])
     print(f"[density] config={cfg_path}  exp={cfg.get('exp_name')}  B={B}")
@@ -399,19 +410,22 @@ def main():
               f"p10 {v['p10']:.2f} p90 {v['p90']:.2f}  P(n<1)={v['frac_lt1']:.3f} "
               f"P(n<10)={v['frac_lt10']:.3f}")
 
-    eps = cand[args.eps_rule]["eps"]
+    eps = cand[args.eps_rule]["eps"] if args.eps is None else args.eps
     override = None
     if eps > args.eps_max:
         override = f"eps {eps:.5f} > EPS_MAX {args.eps_max} -> shrunk to EPS_MAX"
         eps = args.eps_max
         print(f"[eps] OVERRIDE: {override}")
-    if args.eps_rule != "ref8nn":
+    if args.eps is not None:
+        override = (override or "") + f" | fixed --eps {args.eps!r}; rule ignored"
+    elif args.eps_rule != "ref8nn":
         override = (override or "") + (
             f" | adopted rule '{args.eps_rule}' instead of the literal "
             f"reference-8NN eps ({eps_ref8nn_w:.5f}), because the literal value "
             f"gives a weighted-median expected in-batch count of "
             f"{cand['ref8nn']['wmedian']:.2f} < {TARGET_NBR:.0f}")
-    print(f"[eps] ADOPTED eps = {eps:.5f}  (rule={args.eps_rule})")
+    eps_rule = args.eps_rule if args.eps is None else "fixed"
+    print(f"[eps] ADOPTED eps = {eps:.5f}  (rule={eps_rule})")
     stats_adopted = count_stats(eps)
     print(f"[eps] adopted: expected in-batch nbrs wmedian {stats_adopted['wmedian']:.2f}"
           f"  P(n<1)={stats_adopted['frac_lt1']:.3f}")
@@ -492,7 +506,7 @@ def main():
         config=str(cfg_path), exp_name=cfg.get("exp_name"), batch_size=B,
         b_ok=b_ok, ok_frac_weighted=ok_frac_w, sampler=sinfo,
         n_reference=int(len(c_ref)), ess_reference=float(1.0 / np.sum(w_ref ** 2)),
-        eps=float(eps), eps_rule=args.eps_rule, eps_max=args.eps_max,
+        eps=float(eps), eps_rule=eps_rule, eps_max=args.eps_max,
         eps_override=override, eps_ref8nn_weighted=eps_ref8nn_w,
         eps_ref8nn_unweighted=eps_ref8nn_u, eps_batch8nn=eps_batch8nn,
         eps_count10=float(eps_c10), candidates=cand, adopted_stats=stats_adopted,

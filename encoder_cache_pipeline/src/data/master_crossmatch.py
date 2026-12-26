@@ -12,26 +12,37 @@ import warnings
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+import importlib.util
+
 import numpy as np
 import pandas as pd
+from util.paths import FAME_DATA, REPO
+
+# MultiDESA's fix for kepler_hdf5.csv, whose FITS-header block sits on a neighbouring star's row for ~53% of KIDs
+_spec = importlib.util.spec_from_file_location(
+    "multidesa_kepler_header", f"{REPO}/util/kepler_header.py")
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+realign_kepler_header = _mod.realign_kepler_header
+KEPLER_DR25_META = f"{FAME_DATA}/lightPred/tables/kepler_dr25_meta_data.csv"  # headers the hdf5 table lacks
 
 
 # ---------------------------------------------------------------------------
 # Default file paths (override via config or constructor arguments)
 # ---------------------------------------------------------------------------
 _DEFAULTS = dict(
-    multimodal_path="/home/users/ilay.kamai/work/multimodal/multimodal_df_min1.parquet",
-    literature_path="/home/users/ilay.kamai/work/multimodal/crossmatch_lietal/kepler_literature_per_kid.parquet",
-    kepler_csv_path="/home/users/ilay.kamai/work/kepler/tables/kepler_hdf5.csv",
-    berger_path="/home/users/ilay.kamai/work/lightPred/tables/berger_catalog_full.csv",
-    godoy_rivera_path="/home/users/ilay.kamai/work/lightPred/tables/GodoyRivera25_TableA1.csv",
-    activity_path="/home/users/ilay.kamai/work/logs/activity_proxies/proxies_full_dist.csv",
-    koi_path="/home/users/ilay.kamai/work/lightPred/tables/kois.csv",
+    multimodal_path=f"{FAME_DATA}/multimodal/multimodal_df_min1.parquet",
+    literature_path=f"{FAME_DATA}/multimodal/crossmatch_lietal/kepler_literature_per_kid.parquet",
+    kepler_csv_path=f"{FAME_DATA}/kepler/tables/kepler_hdf5.csv",
+    berger_path=f"{FAME_DATA}/lightPred/tables/berger_catalog_full.csv",
+    godoy_rivera_path=f"{FAME_DATA}/lightPred/tables/GodoyRivera25_TableA1.csv",
+    activity_path=f"{FAME_DATA}/logs/activity_proxies/proxies_full_dist.csv",
+    koi_path=f"{FAME_DATA}/lightPred/tables/kois.csv",
     prot_paths={
-        "lightpred": "/home/users/ilay.kamai/work/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv",
-        "santos": "/home/users/ilay.kamai/work/lightPred/tables/santos_periods_19_21.csv",
-        "mcq14": "/home/users/ilay.kamai/work/lightPred/tables/Table_1_Periodic.txt",
-        "reinhold": "/home/users/ilay.kamai/work/lightPred/tables/reinhold2023.csv",
+        "lightpred": f"{FAME_DATA}/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv",
+        "santos": f"{FAME_DATA}/lightPred/tables/santos_periods_19_21.csv",
+        "mcq14": f"{FAME_DATA}/lightPred/tables/Table_1_Periodic.txt",
+        "reinhold": f"{FAME_DATA}/lightPred/tables/reinhold2023.csv",
     },
 )
 
@@ -315,7 +326,8 @@ class MasterCrossMatch:
         return df
 
     def _merge_kepler_meta(self, df: pd.DataFrame) -> pd.DataFrame:
-        kepler = pd.read_csv(self._paths["kepler_csv"], low_memory=False)
+        kepler = realign_kepler_header(pd.read_csv(self._paths["kepler_csv"], low_memory=False),
+                                       pd.read_csv(KEPLER_DR25_META, low_memory=False))
         kepler_cols = [
             "KID", "KEPMAG", "KMAG", "GMAG", "RMAG", "IMAG", "ZMAG",
             "JMAG", "HMAG", "D51MAG", "RADIUS", "PARALLAX",
@@ -332,6 +344,9 @@ class MasterCrossMatch:
         n_before = len(df)
         df = df.merge(kepler, on="KID", how="left")
         assert len(df) == n_before, "Kepler meta merge changed row count"
+        # the multimodal parquet's kmag/kmag_abs were read from the misaligned header; redo them from the realigned KMAG
+        df["kmag"] = df["KMAG"]
+        df["kmag_abs"] = df["KMAG"] - 5 * np.log10(df["distance"]) + 5
         print(f"  Kepler metadata merged ({len(kepler.columns)-1} cols)")
         return df
 

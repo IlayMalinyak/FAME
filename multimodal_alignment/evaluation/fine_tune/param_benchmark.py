@@ -8,7 +8,7 @@ effective temperature (``teff``), surface gravity (``logg``) and metallicity
 ``dataset.CATALOG_LABELS``). For each target we run the identical
 freeze/unfreeze x XGBoost/transformer arm sweep used by the age benchmark, plus
 a ``--unimodal`` mode that fits ONE XGBoost per single modality. Every arm
-shares ONE seeded athena 80/10/10 split per target so the multimodal arms and
+shares ONE seeded 80/10/10 split per target so the multimodal arms and
 the per-modality unimodals are directly comparable.
 
 The headline question per target: does any multimodal arm (or the ``zi_xgb``
@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -87,7 +88,6 @@ TARGETS = ["log_Prot", "teff", "logg", "feh"]
 #    ~all aligned stars) is effectively the whole aligned dataset — so one cache
 #    serves all four targets. Mirrors age_gyro_benchmark.extract_raw_gyro.
 # --------------------------------------------------------------------------- #
-@torch.no_grad()
 def extract_raw_param(run_dir: Path, checkpoint: str, cache: Path,
                       labelled_gaia: set[int], batch_size: int, num_workers: int,
                       mode: str = "aligned"):
@@ -322,13 +322,13 @@ def main():
     if aux_extra is not None:
         print(f"[aux] eval-aux dim={aux_extra.shape[1]} ({len(aux_names)} names)")
 
-    # --- ONE shared athena 80/10/10 split (val=cal), reused by every arm ------
+    # --- ONE shared 80/10/10 split (val=cal), reused by every arm ------
     eligible = np.flatnonzero(np.isfinite(y))
     tr, rest = train_test_split(eligible, test_size=0.2, random_state=args.seed)
     cal, te = train_test_split(rest, test_size=0.5, random_state=args.seed)
     tr = np.asarray(tr); cal = np.asarray(cal); te = np.asarray(te)
     print(f"[split] eligible={len(eligible)} -> train={len(tr)} val/cal={len(cal)} "
-          f"test={len(te)} (80/10/10 athena, seed={args.seed})")
+          f"test={len(te)} (80/10/10, seed={args.seed})")
     print(f"[split] test {args.target} range [{y[te].min():.3f},{y[te].max():.3f}] "
           f"median {np.median(y[te]):.3f}")
 

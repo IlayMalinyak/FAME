@@ -56,10 +56,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from util.paths import FAME_DATA, FAME_OUT
 
-CATALOG_PATH = ("/home/ilay.kamai/work/MultiDESA/logs/kepler/"
+CATALOG_PATH = (f"{FAME_OUT}/logs/kepler/"
                 "catalog_activity_v2_ms_windowed/rotation_catalog_master.parquet")
-MASTER_PATH = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 
 # 80% credible interval -> 1-sigma, Gaussian: P(|z| < 1.2816) = 0.80.
 CI80_TO_SIGMA = 2.0 * 1.2815515655446004

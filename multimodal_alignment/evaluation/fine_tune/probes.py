@@ -317,7 +317,7 @@ class MLPProbe(Probe):
             # broken broadcast (target.unsqueeze(-1) → (B,1,1) broadcasts with
             # preds[..., i] (B,1) to a (B,B,1) pairwise-error tensor, which
             # makes the gradient meaningless and the model collapses to the
-            # constant predictor — observed in job 27083: age R² 0.89 → -0.02).
+            # constant predictor, e.g. age R² 0.89 → -0.02).
             from nn.optim import CQR
             return CQR(quantiles=self.quantiles, reduction='none')
         return nn.MSELoss(reduction='none')

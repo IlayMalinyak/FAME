@@ -5,13 +5,12 @@ VIEWS (7)
 ---------
     desa_proj       (262) `embedding_projections` = (lc_emb + spec_emb) @ eigenvectors
                     -- the COMBINED aligned DESA embedding (nn/train.py:915).
-                    🚩 The handoff doc calls the main product `final_features_*.npy`;
+                    🚩 DESA's documentation calls the main product `final_features_*.npy`;
                     that file does not exist in this code path and the string
                     appears nowhere in src/ or util/. This is the real one.
     desa_proj_lc    (262) `embedding_projections_1` -- the LC arm ALONE.
     desa_proj_spec  (262) `embedding_projections_2` -- the spectra arm ALONE.
-                    🔑 These two were on disk and unused until 2026-08-06. With
-                    FAME's uni arms they give a MODALITY-ISOLATED comparison
+                    🔑 With FAME's uni arms they give a MODALITY-ISOLATED comparison
                     between two alignment models, which is the only way to see
                     whether DESA's combined arm is carried by one modality.
     desa_embs       (524) `concat(spec_emb, lc_emb)` -- the DualFormer's OUTPUT,
@@ -19,8 +18,8 @@ VIEWS (7)
                     returns emb1/emb2 after every cross-attention layer and the
                     final LayerNorm, and the DUALITY LOSS OPERATES ON THEM. An
                     earlier version of this file called them pre-alignment and
-                    built a false "their alignment is a wash" finding on it
-                    (retracted 2026-08-06). `desa_proj` is the SAME aligned space
+                    built a false "their alignment is a wash" finding on it.
+                    `desa_proj` is the SAME aligned space
                     read out more lossily -- summed, then eigen-projected to half
                     the width -- which is why embs >= proj on 12/18 rows. That is
                     a fact about the READOUT. **`embs` is the arm to quote.**
@@ -40,11 +39,11 @@ SPLITS
 
 🔑 WHY THIS VENUE AND NOT THE GYRO BENCHMARK. On the Kepler-field gyro split an
 XGB on just (Prot, colour) beats every model, because `angus23` ages ARE a
-function of those two inputs ([[chronoflow_comparison]]). On THIS sample the
+function of those two inputs. On THIS sample the
 same control scores R2 = -0.005 while FAME's latent scores 0.540 -- so the
 labels are not recoverable from the inputs and the venue is interpretable.
 
-✅ SUPERVISION IS SYMMETRIC -- teff/logg/feh/logprot ARE fair (user, 2026-08-06).
+✅ SUPERVISION IS SYMMETRIC -- teff/logg/feh/logprot ARE fair.
 DESA was supervised on Teff/logg/Prot/FeH/Rstar/RUWE during pretraining, and so
 were FAME's modality encoders (Teff/logg/[Fe/H] on the spectra side, Prot on the
 Kepler side). Both models arrive at the frozen probe having seen those labels, so
@@ -52,8 +51,8 @@ these targets are a like-for-like comparison, not a DESA home game. An earlier
 version of this file said the opposite and restricted the comparison to
 age/activity; that restriction is LIFTED and cost us 9 of 12 targets.
 ⚠️ Still NOT quality claims, for a different reason: `RUWE` is in FAME's 13-d
-gaia aux, so it measures input preservation on our side
-([[binarity_ruwe_in_aux]]). Report it, mark it.
+gaia aux, so it measures input preservation on our side.
+Report it, mark it.
 
 TARGETS come from `build_targets` in probe_lsmooth_learning_curve -- the SAME
 definitions the AION comparison uses, so the two studies are numerically
@@ -63,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import os
 import sys
 
 import numpy as np
@@ -187,7 +187,8 @@ def main() -> None:
         "desa_embs": embs,
         "fame_keplam": keplam,
         "fame_full": np.concatenate(
-            [F[f"{p}__{m}"][fidx] for p in ("shared", "residual") for m in MODS], 1),
+            # FAME_ASTROMETRY=1 adds the astrometry token (runs with aux_always_present); unset = old six-survey view
+            [F[f"{p}__{m}"][fidx] for p in ("shared", "residual") for m in MODS + ["astrometry"] * bool(os.environ.get("FAME_ASTROMETRY"))], 1),
         # 🔑 FAME's SINGLE-modality arms, the direct partners of desa_proj_lc /
         # desa_proj_spec. Without these the modality-isolated section compares
         # DESA only against itself; with them it is a real head-to-head:

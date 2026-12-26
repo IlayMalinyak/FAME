@@ -147,6 +147,10 @@ def main():
     ap.add_argument("--xgb-reg-lambda", type=float, default=1.0)
     ap.add_argument("--xgb-early-stopping-rounds", dest="xgb_esr", type=int, default=50)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--split-seed", type=int, default=None,
+                    help="seed for the train/cal/test split; default = --seed (the "
+                         "published behaviour). Pin to 42 to vary only the head's "
+                         "init/val carve across seeds (activity_xgb pins its split at 42).")
     ap.add_argument("--extract-batch-size", type=int, default=256)
     ap.add_argument("--num-workers", type=int, default=8)
     ap.add_argument("--out-dir", type=Path, default=None)
@@ -159,6 +163,12 @@ def main():
                          "actually computed on. See the AgeTransformer docstring; "
                          "shared_mean arms are only comparable ACROSS encoders.")
     ap.add_argument("--dump-predictions", action="store_true")
+    ap.add_argument("--extra-ids-npz", type=Path, default=None,
+                    help="npz (star_ids) of PREDICT-ONLY stars: extracted alongside the "
+                         "labelled set (pass a fresh --raw-cache), removed from train/cal/"
+                         "test even when they carry a label, scored by the tx arms with and "
+                         "without spectra -> predictions_extra__<split>__<arm>.csv. Changes "
+                         "the split, so pair with --no-verify.")
     args = ap.parse_args()
     # Set once, printed, and reflected in the out-dir below so a shared_mean run
     # can never be mistaken for a published 'both' run.
@@ -179,6 +189,11 @@ def main():
 
     labelled = _vsini_labelled_ids()
     print(f"[label] {len(labelled):,} stars with a finite log_vsini label")
+    extra_ids: set[int] = set()
+    if args.extra_ids_npz is not None:
+        extra_ids = set(int(s) for s in np.load(args.extra_ids_npz, allow_pickle=True)["star_ids"])
+        labelled = set(labelled) | extra_ids
+        print(f"[extra] {len(extra_ids):,} predict-only ids added to the extraction set")
     raw_cache = args.raw_cache or (args.run_dir / "vsini_raw_tokens.npz")
     raw = extract_raw_param(args.run_dir, args.checkpoint, raw_cache, labelled,
                             args.extract_batch_size, args.num_workers,
@@ -213,11 +228,11 @@ def main():
         arms.append(("uni_aux", None))
         arms += [(f"uni_{m}", m) for m in mods]
     arms += [(a, "zi") for a in arms_req if a == "zi_xgb"]
-    tx_arms = [a for a in arms_req if a in ("frozen_tx", "unfrozen_tx")]
+    tx_arms = [a for a in arms_req if a in ("frozen_tx", "unfrozen_tx", "zi_tx")]
 
     # the tx arms need the alignment module itself (the backbone is what unfreezes)
     module = None
-    if tx_arms:
+    if set(tx_arms) - {"zi_tx"}:  # zi_tx reads raw z_i, no alignment module
         from multimodal_alignment.evaluation.evaluate_alignment import \
             _build_module_from_checkpoint
         dims = {str(m): int(d) for m, d in zip(raw["mods"], raw["mod_dims"])}
@@ -243,15 +258,23 @@ def main():
         print(f"[token-mode] out-dir tagged -> {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     eligible = np.flatnonzero(np.isfinite(y))
+    extra_rows = (np.flatnonzero(np.isin(star_ids, np.fromiter(extra_ids, np.int64)))
+                  if extra_ids else np.array([], dtype=int))
+    if len(extra_rows):  # predict-only: a labelled extra star must never reach train/cal/test
+        n_lab = int(np.isfinite(y[extra_rows]).sum())
+        eligible = np.setdiff1d(eligible, extra_rows)
+        print(f"[extra] {len(extra_rows):,} extra rows extracted ({n_lab:,} carry a pipeline "
+              f"label, withheld from training); eligible now {len(eligible):,}")
     test_kids = R._load_split_kids(cfg["splits_dir"], "test")
     rows = []
+    split_seed = args.seed if args.split_seed is None else args.split_seed
 
     for split in [s.strip() for s in args.splits.split(",") if s.strip()]:
         if split == "full":
-            tr, cal, te = R._split_full_with_cal(eligible, 0.2, 0.15, args.seed)
+            tr, cal, te = R._split_full_with_cal(eligible, 0.2, 0.15, split_seed)
         elif split == "clean":
             tr, cal, te = R._split_clean_with_cal(eligible, star_ids, test_kids,
-                                                  0.15, args.seed)
+                                                  0.15, split_seed)
         else:
             raise SystemExit(f"unknown split {split!r}")
         print(f"\n=== {split} split === eligible={len(eligible):,} "
@@ -284,9 +307,11 @@ def main():
                 tag = f"{arm_tag}_mdrop{int(round(p * 100)):02d}"
                 print(f"\n########## arm={tag} ({split}) "
                       f"joint-drop={tx_drop} p={p} ##########")
+                te_run = np.concatenate([te, extra_rows]) if len(extra_rows) else te
                 yp, q_cqr, info = train_tx_activity(
-                    store, module, y, tr, cal, te,
-                    freeze_backbone=(arm_tag == "frozen_tx"), w_tr=w,
+                    store, module, y, tr, cal, te_run,
+                    freeze_backbone=(arm_tag != "unfrozen_tx"), w_tr=w,
+                    zi_direct=(arm_tag == "zi_tx"),
                     drop_mod=tx_drop, drop_p=p,
                     d_model=args.d_model, n_heads=args.n_heads,
                     n_layers=args.n_layers, ffn=args.ffn, dropout=args.tx_dropout,
@@ -296,6 +321,17 @@ def main():
                     val_frac=0.1, seed=args.seed, device=device,
                     test_drop_mod=tx_tdrop, test_drop_p=args.tx_test_dropout_p)
                 n_features = 0
+                if len(extra_rows):  # trailing rows are the predict-only stars
+                    n = len(te); xq = q_cqr[n:]; yp, q_cqr = yp[:n], q_cqr[:n]
+                    xd = {"gaia_source_id": star_ids[extra_rows], "split": split, "arm": tag,
+                          "log_vsini_pipeline": y[extra_rows], "log_vsini_pred": xq[:, 2],
+                          "q025": xq[:, 0], "q16": xq[:, 1], "q50": xq[:, 2], "q84": xq[:, 3], "q975": xq[:, 4]}
+                    if "yp_drop" in info:
+                        xd["log_vsini_pred_drop"] = info["yp_drop"][n:]
+                        xq_d = info["q_cqr_drop"][n:]; xd["q16_drop"], xd["q84_drop"] = xq_d[:, 1], xq_d[:, 3]
+                        info["yp_drop"], info["q_cqr_drop"] = info["yp_drop"][:n], info["q_cqr_drop"][:n]
+                    pd.DataFrame(xd).to_csv(out_dir / f"predictions_extra__{split}__{tag}.csv", index=False)
+                    print(f"  [extra] wrote {len(extra_rows):,} predict-only rows -> predictions_extra__{split}__{tag}.csv")
                 arm_tag = tag
             else:
                 X = (zi_flat(store, aux_extra) if m == "zi"

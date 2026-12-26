@@ -24,7 +24,7 @@ gyrochronology / isochrone catalog.
 
 Usage:
     python scripts/build_kinematics_table.py \
-        --master /home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet \
+        --master $FAME_DATA/multimodal/multimodal_df_min2.parquet \
         --out multimodal_alignment/labeled_datasets/kinematics_dataset.parquet
 """
 from __future__ import annotations
@@ -43,6 +43,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from util.kinematics import get_T  # noqa: E402
+from util.paths import FAME_DATA
 
 # ---------------------------------------------------------------------------
 # Vectorized galactic velocities — same formula as util.kinematics.
@@ -265,7 +266,7 @@ def build(master_path: Path, out_path: Path,
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--master", type=Path,
-                   default=Path("/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"))
+                   default=Path(f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"))
     p.add_argument("--out", type=Path,
                    default=REPO / "multimodal_alignment" / "labeled_datasets"
                                  / "kinematics_dataset.parquet")

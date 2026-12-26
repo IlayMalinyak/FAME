@@ -29,6 +29,8 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from util.paths import FAME_DATA
+
 
 # ---------------------------------------------------------------------------
 # Modality registry
@@ -45,12 +47,8 @@ MODALITY_NAMES = ["kepler_lc", "lamost", "apogee", "tess_lc", "gaia", "galah"]
 CATALOG_LABELS = [
     "teff", "logg", "feh", "Prot", "log_Prot", "plx", "RUWE",
     "Age", "Mstar", "Rstar", "Lstar",
-    # `kmag_abs` was MISSING here until 2026-07-22 while being listed as a
-    # kepler_lc residual target and having a LABEL_BOUNDS entry — so
-    # option_c.py skipped it with a bare `continue` and every run up to and
-    # including the promoted winner trained kepler_lc's head as
-    # Linear(d_res, 2) with only Prot receiving gradient. The column was in
-    # the master all along; this was a wiring gap, not missing data.
+    # kmag_abs must be listed here: option_c.py skips residual targets that are
+    # not catalog labels, so a missing entry silently drops the target.
     "kmag_abs",
     # GALAH [X/Fe] — the 11 elements the galah_abund SpectralViT encoder is
     # supervised on. Named with an explicit `_galah` suffix (not a bare
@@ -98,7 +96,7 @@ LABEL_BOUNDS: dict[str, tuple[float, float]] = {
     "kmag_abs": (-7.0, 10.0),
     "plx":      (-15.0, 300.0),
     "RUWE":     (0.0, 10.0),
-    # [X/Fe] — copied from MultiDESA/util/scalars.py BOUNDS (verified 2026-07-22).
+    # [X/Fe] — the same bounds as util/scalars.py BOUNDS.
     # WITHOUT these the ratios pass through normalize_label() unchanged, so the
     # residual MSE would see raw +-1 dex targets against 0-1 normalized
     # teff/logg/feh and silently weight the elements ~4x harder.
@@ -162,11 +160,11 @@ _CACHE_ID_TO_MASTER_COL: dict[str, str] = {
 _CACHE_ID_COLUMNS = tuple(_CACHE_ID_TO_MASTER_COL.keys())
 
 # Path to the combined literature file (Li et al. + ADS); KID-keyed.
-_LITERATURE_PATH = "/home/ilay.kamai/work/multimodal/crossmatch_lietal/kepler_combined_literature.parquet"
+_LITERATURE_PATH = f"{FAME_DATA}/multimodal/crossmatch_lietal/kepler_combined_literature.parquet"
 
 # Defaults for the full-multimodal experiment.
-_DEFAULT_CACHE_ROOT = "/home/ilay.kamai/work/MultiLLM/data/encoder_cache"
-_DEFAULT_MASTER_PATH = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+_DEFAULT_CACHE_ROOT = f"{FAME_DATA}/MultiLLM/data/encoder_cache"
+_DEFAULT_MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 _DEFAULT_ANCHOR = "gaia_source_id"
 
 # Aux modality: 13-d encoder-only side-channel (8 gaia_aux + 4 kinematics + 1

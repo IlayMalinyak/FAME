@@ -1,0 +1,152 @@
+# Leak-free LAMOST encoder (sky_v1 split, set FAME_SKY_SPLIT). Base: configs/lamost.yaml; random weights, mode train.
+Data:
+  # Basics
+  log_dir: '${FAME_OUT}/logs/lamost_leakfree'
+  exp_name: 'lamost_leakfree'
+  model_name: "SpectralViT"
+  # Data
+  dataset: "SpectraDataset"
+  spectra_dir: '${FAME_DATA}/lamost/data'
+  batch_size: 64
+  num_epochs: 1000
+  max_len: 4096
+  continuum_norm: True  
+  prediction_labels: ['teff', 'logg', 'feh']
+  use_meta: False
+  meta_labels: ['snr']
+  target_norm: 'none'
+  load_checkpoint: False
+  masked_transform: False
+  ssl_weight: 0.5
+  freeze_backbone: True
+  use_latent: True
+  pred_coeff_val: 1
+  isotropy_max_iter: 300
+  approach: "unimodal"
+  causal: False
+  only_main_seq: False
+  mode: "train"
+  checkpoint_path: ''
+
+SpectralViT:
+  # Architecture parameters
+  in_channels: 1
+  seq_len: 4096  # Should match Data.max_len
+  patch_size: 32  # Each patch covers 32 wavelength points
+  num_layers: 12  # Number of transformer layers
+  activation: "silu"
+  
+  # Output parameters (matching MultiTaskRegressor)
+  output_dim: 3
+  num_quantiles: 5
+  
+  # Optional parameters
+  dropout_p: 0.2
+  load_checkpoint: False
+  checkpoint_path: ''
+  
+  # Additional ViT-specific parameters
+  mlp_ratio: 4  # FFN hidden dim = mlp_ratio * dim
+  qkv_bias: True  # Use bias in QKV projections
+
+SpectralViT2:
+  # Architecture parameters
+  in_channels: 1
+  seq_len: 4096  # Should match Data.max_len
+  patch_size: 32  # Each patch covers 32 wavelength points
+  num_layers: 12  # Number of transformer layers
+  activation: "silu"
+  meta_dim: 1
+  
+  # Output parameters (matching MultiTaskRegressor)
+  output_dim: 3
+  num_quantiles: 5
+  
+  # Optional parameters
+  dropout_p: 0.2
+  load_checkpoint: False
+  checkpoint_path: "/data/MultiDESA/logs/apogee/2025-09-11/apogee_big_SpectralViT2.pth"  # w_name='SNR_norm'" # 12 layers
+  
+
+  # Additional ViT-specific parameters
+  mlp_ratio: 4  # FFN hidden dim = mlp_ratio * dim
+  qkv_bias: True  # Use bias in QKV projections
+  
+  
+
+AstroEncoderDecoder:
+  # Model
+  in_channels: 1
+  encoder: ["mhsa_pro", "conv", "mhsa_pro"]
+  decoder: ["mhsa_decoder",  "conv", "mhsa_decoder"]
+  timeshift: false
+  num_layers: 6
+  num_decoder_layers: 6
+  stride: 2
+  encoder_dim: 512
+  decoder_dim: 512
+  num_heads: 4
+  kernel_size: 3
+  dropout_p: 0.2
+  output_dim: 3
+  norm: "postnorm"
+  load_spec_checkpoint: False
+  spec_checkpoint_path: '/data/lightSpec/logs/exp6/astroconf_spectra_3.pth'
+
+MultiTaskRegressor:
+  backbone: 'cnn'
+  in_channels: 1
+  num_layers: 5
+  stride: 1
+  encoder_dims: [64,128,256,1024,2048]
+  transformer_layers: 4
+  kernel_size: 3
+  dropout_p: 0.2
+  avg_output: False
+  output_dim: 3
+  num_quantiles: 5
+  beta: 1
+  load_checkpoint: True
+  checkpoint_num: 1
+  activation: "silu"
+  checkpoint_path: "/data/MultiDESA/logs/lamost/2025-08-11/lamost_5.pth"
+
+CausalModel:
+  backbone: 'cnn'
+  in_channels: 1
+  num_layers: 4
+  stride: 1
+  encoder_dims: [64,128,256,1024]
+  transformer_layers: 4
+  kernel_size: 3
+  dropout_p: 0.2
+  avg_output: False
+  output_dim: 3
+  num_quantiles: 5
+  beta: 1
+  load_checkpoint: False
+  checkpoint_num: 1
+  activation: "silu"
+  checkpoint_path: "/data/MultiDESA/logs/lamost/2025-08-09/lamost_4.pth"
+
+Conformer:
+  encoder: ["mhsa_pro", "conv", "ffn"]
+  timeshift: false
+  num_layers: 8
+  encoder_dim: 2048
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: "postnorm"
+  deepnorm: True
+  beta: 0.866    # Calculated as (num_layers/6)^(-0.5) for 8 layers
+
+Optimization:
+  max_lr:  2e-5
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: "adamw"
+  quantiles: [0.1,0.25,0.5,0.75,0.9]

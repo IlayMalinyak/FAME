@@ -104,7 +104,7 @@ class PILAMRegressor(nn.Module):
         self.prediction_labels = getattr(args, 'prediction_labels', ['Prot', 'Inclination', 'Shear'])
         self.label_dim = len(self.prediction_labels)
         
-        # User requested to avoid Sigmoid. Using standard Regressor MLP (Linear->GELU->Drop->Linear)
+        # No Sigmoid: standard Regressor MLP (Linear->GELU->Drop->Linear)
         self.geo_head = nn.Sequential(
             nn.Linear(self.backbone_dim, 512),
             nn.GELU(),

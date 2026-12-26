@@ -20,11 +20,10 @@ once; cheap (three small parquets in, ~25k rows out).
 from __future__ import annotations
 
 from pathlib import Path
+from util.paths import FAME_DATA, FAME_OUT
 
-LABEL_DIR = Path(
-    "/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labels")
-KEPLER_LABEL_MASTER_PATH = (
-    "/home/ilay.kamai/work/multimodal/multimodal_df_kepler_labels.parquet")
+LABEL_DIR = Path(FAME_OUT, "multimodal_alignment/labels")
+KEPLER_LABEL_MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_kepler_labels.parquet"
 
 
 def build_kepler_label_master(out_path: str = KEPLER_LABEL_MASTER_PATH) -> str:

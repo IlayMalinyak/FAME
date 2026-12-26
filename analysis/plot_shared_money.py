@@ -8,7 +8,7 @@ lattice we show, in one row:
   B. the PC1-PC2 manifold (bin means over the individual-star cloud)
   C. the PC2-PC3 Lissajous projection
 
-Output -> /home/ilay.kamai/work/multimodal_astro/plots/final_figs/fig_money_shared.png
+Output -> $FINAL_FIGS_DIR/fig_money_shared.png (default $FAME_DATA/multimodal_astro/plots/final_figs)
 Run with PYTHONPATH=<repo root>.
 """
 from __future__ import annotations
@@ -26,25 +26,17 @@ import pandas as pd
 import torch
 from matplotlib.colors import ListedColormap
 
+from util.paths import FAME_DATA
+
 RUN_DIR = Path("multimodal_alignment/logs/align_perceiver_min1_recon1pass_cov1")
 ZI_NPZ = "binarity_raw_tokens_v3.npz"
 SIGBAL_DUMP = "binarity_unified_flex_sigbal/predictions/predictions_zi_xgb.csv"
 WAVE1A_CAND = "anomaly/overactive_wave1/candidates.csv"
 BINARIES_PARQUET = Path("multimodal_alignment/labeled_datasets/binaries_dataset.parquet")
 AGES_PARQUET = Path("multimodal_alignment/labeled_datasets/ages_dataset_reliable.parquet")
-MASTER_PARQUET = Path("/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet")
-if not MASTER_PARQUET.exists():
-    # The 2026-08 migration moved $HOME under /shared and left the old
-    # /home/users prefix dead. Same file, same inode tree -- only the prefix
-    # changed -- so rewrite it rather than hard-fail on a path that no longer
-    # resolves. [[home-path-moved-to-shared]]
-    _moved = Path(str(MASTER_PARQUET).replace(
-        "/home/ilay.kamai",
-        "/shared/cycle2_iit_perets_prj/users/ilay.kamai", 1))
-    if _moved.exists():
-        MASTER_PARQUET = _moved
+MASTER_PARQUET = Path(FAME_DATA, "multimodal/multimodal_df_min2.parquet")
 OUT = Path(os.environ.get("FINAL_FIGS_DIR",
-                    "/home/ilay.kamai/work/multimodal_astro/plots/final_figs")) / "fig_money_shared.png"
+                    f"{FAME_DATA}/multimodal_astro/plots/final_figs")) / "fig_money_shared.png"
 
 SEED = 0
 LO, HI, NBINS = 4200, 6800, 32
