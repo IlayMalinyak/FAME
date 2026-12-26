@@ -231,33 +231,58 @@
 
     <table class="astro-table">
       <caption>
-        \(R^2\) of FAME vs. AION-1 (large, its best size) under a frozen ridge probe. Age and activity (bold)
-        enter no pretraining objective of either model. AION-gaia is AION-1 with its <em>Gaia</em> inputs only,
-        its strongest configuration on these stars. Best per row in <strong>bold</strong>.
+        \(R^2\) of FAME vs. AION-1 (large, its best size) under a frozen ridge probe and under a learned
+        attention-pooling readout. Age and activity (bold) enter no pretraining objective of either model.
+        AION-gaia is AION-1 with its <em>Gaia</em> inputs only, its strongest configuration on these stars.
+        Best per row within each readout in <strong>bold</strong>.
       </caption>
       <thead>
         <tr>
-          <th>Target</th>
-          <th>FAME</th>
-          <th>FAME-SSL</th>
-          <th>AION-1</th>
-          <th>AION-gaia</th>
+          <th rowspan="2">Target</th>
+          <th colspan="4">Ridge</th>
+          <th colspan="2">Attention pooling</th>
+        </tr>
+        <tr>
+          <th>FAME</th><th>FAME-SSL</th><th>AION-1</th><th>AION-gaia</th>
+          <th>FAME</th><th>AION-gaia</th>
         </tr>
       </thead>
       <tbody>
-        <tr><td><strong>activity</strong></td><td><strong>0.637</strong></td><td>0.575</td><td>0.358</td><td>0.450</td></tr>
-        <tr><td>log P<sub>rot</sub></td><td><strong>0.804</strong></td><td>0.733</td><td>0.402</td><td>0.456</td></tr>
-        <tr><td><em>v</em> sin <em>i</em></td><td><strong>0.807</strong></td><td>0.753</td><td>0.583</td><td>0.659</td></tr>
-        <tr><td>[Fe/H]</td><td><strong>0.893</strong></td><td>0.726</td><td>0.809</td><td>0.852</td></tr>
-        <tr><td><strong>age</strong></td><td><strong>0.768</strong></td><td>0.692</td><td>0.642</td><td>0.695</td></tr>
-        <tr><td>T<sub>eff</sub></td><td>0.960</td><td>0.927</td><td>0.965</td><td><strong>0.971</strong></td></tr>
-        <tr><td>log <em>g</em></td><td>0.963</td><td>0.938</td><td>0.961</td><td><strong>0.969</strong></td></tr>
+        <tr><td><strong>activity</strong></td><td><strong>0.637</strong></td><td>0.575</td><td>0.358</td><td>0.450</td><td><strong>0.582</strong></td><td>0.463</td></tr>
+        <tr><td>log P<sub>rot</sub></td><td><strong>0.804</strong></td><td>0.733</td><td>0.402</td><td>0.456</td><td><strong>0.801</strong></td><td>0.458</td></tr>
+        <tr><td><em>v</em> sin <em>i</em></td><td><strong>0.807</strong></td><td>0.753</td><td>0.583</td><td>0.659</td><td><strong>0.802</strong></td><td>0.670</td></tr>
+        <tr><td>[Fe/H]</td><td><strong>0.893</strong></td><td>0.726</td><td>0.809</td><td>0.852</td><td><strong>0.933</strong></td><td>0.863</td></tr>
+        <tr><td><strong>age</strong></td><td><strong>0.768</strong></td><td>0.692</td><td>0.642</td><td>0.695</td><td><strong>0.777</strong></td><td>0.713</td></tr>
+        <tr><td>T<sub>eff</sub></td><td>0.960</td><td>0.927</td><td>0.965</td><td><strong>0.971</strong></td><td><strong>0.989</strong></td><td>0.972</td></tr>
+        <tr><td>log <em>g</em></td><td>0.963</td><td>0.938</td><td>0.961</td><td><strong>0.969</strong></td><td><strong>0.979</strong></td><td>0.969</td></tr>
       </tbody>
     </table>
 
+    <div class="scoreboard">
+      <p class="scoreboard-title">Targets on which FAME beats each model</p>
+      <table>
+        <thead>
+          <tr><th></th><th>Ridge</th><th>MLP</th><th>Attention pooling</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>AION-1</td><td><span class="win">5</span>/7</td><td><span class="win">7</span>/7</td><td><span class="win">7</span>/7</td></tr>
+          <tr><td>Leung &amp; Bovy</td><td><span class="win">5</span>/7</td><td><span class="win">7</span>/7</td><td class="na">&ndash;</td></tr>
+          <tr><td>SpecCLIP</td><td><span class="win">6</span>/7</td><td><span class="win">6</span>/7</td><td class="na">&ndash;</td></tr>
+          <tr><td>DESA</td><td><span class="win">6</span>/6</td><td><span class="win">5</span>/6</td><td class="na">&ndash;</td></tr>
+        </tbody>
+      </table>
+      <p class="scoreboard-note">
+        FAME with all its surveys against each model's best configuration, on identical stars and targets.
+        Losses: \(\Teff\) and \(\log g\) by at most \(0.011\) under ridge (AION-1, Leung &amp; Bovy); activity
+        against SpecCLIP, which re-measures it from the same LAMOST lines; rotation period against DESA under the
+        MLP (FAME restricted to DESA's two surveys wins all six). Attention pooling was run against AION-1 only.
+      </p>
+    </div>
+
     <p style="margin-top:24px;">
       Under ridge FAME leads AION-1 on five of seven targets and trails by \(0.01\) on \(\Teff\) and \(\log g\);
-      under attention pooling and an MLP probe it leads on all seven. Restricted to <em>Gaia</em>, AION beats
+      under attention pooling, where each model learns how to pool its tokens, it leads on all seven, and also
+      under an MLP probe. Restricted to <em>Gaia</em>, AION beats
       FAME on every target. FAME's advantage is multimodality, not a better single-survey encoder. The other
       comparisons show the same pattern. FAME beats DESA on every label, by \(0.24\) on age (\(0.62\) vs.
       \(0.38\)), and with all surveys it leads SpecCLIP on six of seven targets. Even without any labels,
