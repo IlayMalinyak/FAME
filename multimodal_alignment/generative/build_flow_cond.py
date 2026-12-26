@@ -42,7 +42,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from multimodal_alignment.generative.build_flow_data import RAW_TOKENS, RUN, MULTIDESA, WORK
+from multimodal_alignment.generative.build_flow_data import RAW_TOKENS, RUN, MULTIDESA
 
 
 def main():
@@ -50,10 +50,14 @@ def main():
     ap.add_argument("--target", default="apogee", choices=["apogee", "galah"])
     ap.add_argument("--out-name", default="cond_concat.npy")
     ap.add_argument("--batch", type=int, default=4096)
+    ap.add_argument("--layout", default="published", choices=["published", "ladder"],
+                    help="ladder: concat [shared | residual] of every other modality AND the astrometry "
+                         "token, absent -> zeros. Same rule for every arm (vanilla has no residual), the ladder's "
+                         "full-latent view. The presence/SNR tail is unchanged (astrometry is always present).")
     a = ap.parse_args()
 
     import sys
-    for p in (str(MULTIDESA), str(WORK / "MultiLLM")):
+    for p in (str(MULTIDESA),):
         if p not in sys.path:
             sys.path.insert(0, p)
     from multimodal_alignment.evaluation.evaluate_alignment import _build_module_from_checkpoint
@@ -100,12 +104,21 @@ def main():
                   * w[..., None]).sum(1) / den                             # mean over modalities
             rs = torch.cat([out.residual_tokens[m] * msk[m].float()[:, None]
                             for m in others], 1)                           # CONCAT, absent -> zeros
+            if a.layout == "ladder":
+                slots = others + [m for m in out.shared_tokens if m not in mods]      # + astrometry
+                C.append(torch.cat([torch.cat([out.shared_tokens[m], out.residual_tokens[m]], 1)
+                                    * out.modality_mask[m].float()[:, None] for m in slots], 1).float().cpu().numpy())
+                continue
             C.append(torch.cat([sh, rs], 1).float().cpu().numpy())
     C = np.concatenate(C)
     P = np.stack([masks[m][idx] for m in others], 1).astype(np.float32)
     snr = np.log10(np.clip(meta["snr"].to_numpy(), 1, None))[:, None].astype(np.float32)
     cond = np.concatenate([C, P, snr], 1).astype(np.float32)
 
+    if a.layout == "ladder":
+        w = out.shared_tokens[others[0]].shape[1] + out.residual_tokens[others[0]].shape[1]
+        assert C.shape[1] == w * len(slots), (C.shape, w, slots)
+        print(f"[cond] ladder layout: {len(slots)} x {w} = {C.shape[1]} | slots {slots}")
     d_res = out.residual_tokens[others[0]].shape[1]
     d_sh = C.shape[1] - d_res * len(others)
     print(f"[cond] {a.target}: {cond.shape} (was {old.shape})  order: {others}")

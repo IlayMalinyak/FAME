@@ -1,21 +1,41 @@
-astropy==7.2.0
-astroquery==0.4.11
-einops==0.8.1
-h5py==3.15.1
-matplotlib==3.10.8
-numpy==2.3.5
-pandas==2.3.3
-pyarrow==22.0.0
-pyyaml==6.0.3
-scikit-learn==1.8.0
-scipy==1.16.3
-seaborn==0.13.2
-statsmodels==0.14.6
-torch==2.7.0+cu128
-torchinfo==1.8.0
-tqdm==4.67.1
-umap-learn==0.5.12
-xgboost==3.4.1
-# not installed on the build node; needed by the age benchmark (gyrointerp) and by the
-# encoders' optional fast-attention paths (flash-attn, mamba-ssm)
+# Versions are those of the container the paper runs used (Python 3.12, PyTorch 2.10, CUDA 13).
+torch>=2.7
+numpy>=2.3
+pandas>=2.3
+pyarrow>=22.0
+scipy>=1.16
+scikit-learn>=1.8
+xgboost>=3.4
+statsmodels>=0.14
+h5py>=3.14
+PyYAML>=6.0
+tqdm>=4.67
+torchinfo>=1.8
+einops>=0.8
+zuko>=1.6
+umap-learn>=0.5.12
+matplotlib>=3.10
+seaborn>=0.13
+astropy>=7.2
+astroquery>=0.4.11
+healpy>=1.19
+astropy-healpix>=1.0
+requests>=2.32
+huggingface_hub>=0.30
+
+# External-model baselines and their data fetchers only
+GaiaXPy>=2.1
+gaiadr3_zeropoint>=0.1
+sparclclient>=1.3
+mwdust>=1.8
+diptest>=0.8
+
+# Age labels only (scripts/build_*_gyro_ages.py)
 gyrointerp
+
+# Optional fast-attention paths of the encoders
+# flash-attn
+# mamba-ssm>=2.3
+
+# Not on PyPI, install from their repositories for the baseline tables:
+#   AION (polymathic-ai/AION), SpecCLIP, astroNN_stars_foundation (stellarperceptron), DESA

@@ -40,6 +40,7 @@ import torch
 
 from dataset.dataset import (LightCurveDataset, MultimodalPairDataset,
                              SkipSample)
+from util.paths import FAME_DATA
 
 # Modalities this dataset can resolve from raw files, and their path columns.
 SUPPORTED = ("kepler", "tess", "lamost", "apogee", "galah", "gaia")
@@ -66,20 +67,12 @@ LAMOST_COLS = ("lamost_obsid", "ra", "dec", "KID", "galah_sobject_id")
 # and silently returns np.zeros((seq_len, 1)) -- an all-zero crop that then
 # normalizes to NaN. The encoder itself (src/kepler.py) reads
 # `<npy_path>/<ID>.npy`, so the baseline uses that same route, with ID = KID.
-KEPLER_NPY_DIR = "/home/ilay.kamai/work/lightPred/data/raw_npy"
-
-# The master was written when home was mounted without the `users/` component.
-# h5py/astropy then fail to open, and the light-curve loader's except-branch
-# returns ZEROS with the modality still flagged present -- a silent corruption
-# that looks like a healthy batch. Rewritten at master-build time AND guarded
-# at load time (`_is_degenerate`), because a path convention is not a contract.
-STALE_PREFIX = "/home/ilay.kamai/"
-LIVE_PREFIX = "/home/ilay.kamai/"
+KEPLER_NPY_DIR = f"{FAME_DATA}/lightPred/data/raw_npy"
 
 # LAMOST spectra now live in HEALPix-sharded HDF5 (nside=16, ring), indexed by
 # obsid through each shard's `designation` map. Loader mirrors
 # `src/cross_modal.py:_load_lamost`, which is the current working reader.
-LAMOST_HDF5_DIR = "/home/ilay.kamai/work/lamost/hdf5_data"
+LAMOST_HDF5_DIR = f"{FAME_DATA}/lamost/hdf5_data"
 LAMOST_NSIDE = 16
 
 # APOGEE went the same way: the aspcapStar-dr17-*.fits layout `apogee_path`
@@ -92,7 +85,7 @@ LAMOST_NSIDE = 16
 SPECTRA_HDF5 = {
     "lamost": {"dir": LAMOST_HDF5_DIR, "nside": 16,
                "key": lambda r: str(int(r["lamost_obsid"]))},
-    "apogee": {"dir": "/home/ilay.kamai/work/apogee/hdf5_data", "nside": 16,
+    "apogee": {"dir": f"{FAME_DATA}/apogee/hdf5_data", "nside": 16,
                "key": lambda r: Path(str(r["apogee_path"])).name},
 }
 
@@ -122,15 +115,6 @@ def build_master(split_parquet: str | Path, master_raw: str | Path,
     star_level = mm.groupby("gaia_source_id", as_index=False).first()
 
     df = split.merge(star_level, on="gaia_source_id", how="left")
-    # Repair the stale home prefix on every path-bearing column (tess_paths is a
-    # JSON blob, so a plain string replace covers it too).
-    # NB: no dtype gate here. pandas >=3 stores these as `str`, not `object`, so
-    # a `dtype == object` check silently skips every column and leaves the stale
-    # prefix in place -- which is how the TESS repair no-op'd the first time.
-    for col in PATH_COLS.values():
-        df[col] = df[col].map(
-            lambda v: v.replace(STALE_PREFIX, LIVE_PREFIX)
-            if isinstance(v, str) else v)
     for mod, col in PATH_COLS.items():
         df[f"has_{mod}"] = df[col].notna()
     # LAMOST/APOGEE availability is identifier+coords, NOT the `*_path` columns:
@@ -287,7 +271,7 @@ class MultimodalSupervisedDataset(MultimodalPairDataset):
         # EVERY star absent when handed the raw frozen split (which has
         # `kepler`/`tess`/... but not `has_kepler`/`has_tess`/...). Training then
         # ran to completion on all-zero inputs, early-stopped, and exited 0 --
-        # 171,421/171,421 stars with zero modalities, job 152742. The `has_*`
+        # 171,421/171,421 stars with zero modalities. The `has_*`
         # columns come from build_master(); a master without them is a pipeline
         # error, never "nothing is available".
         missing = [m for m in self.modalities if f"has_{m}" not in df.columns]

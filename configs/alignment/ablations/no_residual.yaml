@@ -1,0 +1,107 @@
+# Ablation: no residual label heads (modality_specific_targets {}); the masked reconstruction of the residual stays.
+# FAME alignment, trained by cluster/train_fame.sbatch on the six frozen encoder caches under the sky split ($FAME_SKY_SPLIT).
+# smooth_eps 0.0 is a placeholder: the launcher writes the count-10 eps of the density file into config_resolved.yaml.
+training:
+  lr: 0.0001
+  final_lr: 1.0e-05
+  weight_decay: 0.0001
+  warmup_steps: 1000
+  batch_size: 256
+  max_epochs: 200
+  early_stopping_patience: 30
+  early_stop_metric: total
+  checkpoint_every_steps: 5000
+  max_wallclock_hours: 96
+  precision: bf16
+  num_workers: 8
+  log_every_steps: 50
+  seed: 1
+  cache_root: ${FAME_DATA}/MultiLLM/data/encoder_cache
+  master_path: ${FAME_DATA}/multimodal/multimodal_df_min2.parquet
+  splits_dir: ${FAME_OUT}/multimodal_alignment/splits
+  modalities:
+  - kepler_lc
+  - lamost
+  - apogee
+  - tess_lc
+  - gaia
+  - galah
+  anchor: gaia_source_id
+  cache_dirs:
+    kepler_lc: ${FAME_DATA}/MultiLLM/data/encoder_cache/kepler_leakfree_cfm192_58ec8ea150a2
+    lamost: ${FAME_DATA}/MultiLLM/data/encoder_cache/lamost_leakfree_full_1dd0218e37ce
+    apogee: ${FAME_DATA}/MultiLLM/data/encoder_cache/apogee_leakfree_full_5100e5489873
+    tess_lc: ${FAME_DATA}/MultiLLM/data/encoder_cache/tess_leakfree_cfm192_2ff7092211b4
+    gaia: ${FAME_DATA}/MultiLLM/data/encoder_cache/gaia_leakfree_full_5bf6cf3f8539
+    galah: ${FAME_DATA}/MultiLLM/data/encoder_cache/galah_leakfree_full_63a76f9a94dc
+  subsample_size: null
+  subsample_seed: 42
+  log_dir: ${FAME_OUT}/multimodal_alignment/logs
+  abundance_labels_path: ${FAME_OUT}/multimodal_alignment/labeled_datasets/abundance_dataset_v2.parquet
+  prot_labels_path: ${FAME_OUT}/logs/kepler/catalog_activity_v2_ms_windowed/rotation_catalog_master.parquet
+  prot_labels_col: adopted_Prot
+  prot_labels_ci_col: CI80_rel
+  prot_labels_max_ci: 0.4
+  aux_enabled: true
+  aux_stats_path: ${FAME_OUT}/multimodal_alignment/labeled_datasets/aux_stats.npz
+  mode: aligned_min1
+  subset_spec:
+    size: full
+    uni_frac: 0.5
+    sampler_uni_frac: pool
+    seed: 42
+    val_frac: 0.03
+    split_seed: 1
+  recon:
+    enabled: true
+    mode: single_pass
+    mask_ratio: 0.6
+    lambda: 1.0
+    hidden: 256
+alignment:
+  d_shared: 64
+  d_res: 192
+  hidden_dim: 512
+  n_layers: 2
+  dropout: 0.1
+  vicreg_invariance: 25.0
+  vicreg_variance: 25.0
+  vicreg_covariance: 1.0
+  vicreg_cross_stream: 0.0
+  pair_weighting: inverse_sqrt
+  vicreg_smoothness: 1.0
+  smoothness_k: 8
+  smoothness_ref_labels:
+  - teff
+  - logg
+  smooth_graph: eps_alpha1
+  smooth_eps: 0.0
+  smooth_density_path: ${FAME_OUT}/multimodal_alignment/labeled_datasets/smooth_density_fame_count10eps.npz
+  vicreg_measure: uniform
+  pair_objective: jepa
+  jepa_target_standardize: true
+  aux_as_modality: true
+  aux_always_present: true
+  jepa_shared_predictor: target
+  jepa_predictor_hidden_mult: 8.0
+  jepa_ema_momentum: 0.996
+  jepa_ema_momentum_final: 1.0
+  modality_specific_targets: {}
+latent_backbone:
+  d_model: 384
+  L_mod: 3
+  K: 16
+  d_lat: 64
+  L_enc: 3
+  L_dec: 2
+  n_heads_enc: 4
+  n_heads_dec: 4
+  mlp_ratio: 4.0
+  attn_dropout: 0.1
+  mlp_dropout: 0.1
+  aux_dim: 13
+  L_self: 3
+  n_heads_self: 4
+  fixed_decoder_queries: true
+  separate_passes: true
+  aux_to_residual: true

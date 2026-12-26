@@ -6,7 +6,6 @@ the import path differs. With a backbone, the heads operate on the
 post-transformer token h_i instead of the raw encoder output, but the loss
 formulation is the same.
 
-Spec reference: ``specs/prompts/fixes/alignment_v2_shared_backbone.md``.
 """
 from multimodal_alignment.alignment.options.option_a import OptionALoss as SupervisedLoss
 

@@ -26,8 +26,8 @@ because none of them is cosmetic:
 
 2. **kNN graph, NOT the fixed-eps graph.** The alpha=1 study used a truncated
    fixed-bandwidth kernel, and its own conclusion was that in-batch connectivity
-   at batch 256 already needed "3.4x batch, or variable bandwidth"
-   (docs/alpha1_smoothness_prior.md). This arm runs at batch 32 PER RANK, i.e.
+   at batch 256 already needed "3.4x batch, or variable bandwidth".
+   This arm runs at batch 32 PER RANK, i.e.
    ~13x smaller, where a fixed-eps graph is empty at any eps that is not itself
    over-smoothing. The kNN construction gives every valid node exactly k edges by
    definition, so connectivity is guaranteed and `sigma` stays a LOCAL scale

@@ -3,6 +3,7 @@ import os
 import torch
 from torch.utils.data import Dataset, Sampler
 from pathlib import Path
+from util.paths import FAME_OUT
 import random
 import numpy as np
 from tqdm import tqdm
@@ -147,8 +148,8 @@ class HomogeneousBatchSampler(Sampler):
         
         dataset_id = f"{csv_path}_{seed}_{df_len}_{sample_hash}"
         hash_id = hashlib.md5(dataset_id.encode()).hexdigest()[:8]
-        cache_dir = Path("/home/ilay.kamai/work/MultiDESA/.cache")
-        cache_dir.mkdir(exist_ok=True)
+        cache_dir = Path(FAME_OUT, ".cache")
+        cache_dir.mkdir(parents=True, exist_ok=True)
         return cache_dir / f"batch_groups_{hash_id}.pkl"
     
     def _load_cache(self):
@@ -883,8 +884,8 @@ class SpectraDataset(Dataset):
         return len(self.path_list) if self.path_list is not None else 0
 
     def read_lamost_spectra_hdf5(self, obsid, info):
-        # Calculate HEALPix index
-        ra, dec = info['RA'], info['DEC']
+        # Calculate HEALPix index (the LAMOST training catalogue has lowercase ra/dec)
+        ra, dec = info.get('RA', info.get('ra')), info.get('DEC', info.get('dec'))
         hp_idx = self.get_healpix_index(ra, dec, nside=16)
         
         # Path to HDF5 file
@@ -1203,8 +1204,6 @@ class SpectraDataset(Dataset):
                  ivar[valid] = 1.0 / (uob[valid] ** 2)
                  meta['ivar'] = ivar
                  
-            # Note: RV correction could be applied dynamically if requested,
-            # but user specifically wants to fetch RVs or rely on default processing.
             return flux, meta
 
         except Exception as e:
@@ -2013,8 +2012,7 @@ class LightCurveDataset():
                 #
                 # 🐞 This used to fall through to the bare `except` below as
                 # "cannot convert float NaN to integer" and print once PER ROW
-                # PER EPOCH: 650k-810k lines and 41-51 MB per job log, with job
-                # 153181 reaching 293 MB.
+                # PER EPOCH (hundreds of MB of job log).
                 x_tot = np.zeros((self.seq_len, 1))
             else:
                 try:
@@ -2085,42 +2083,6 @@ class LightCurveDataset():
                         x -= border_val
                         x_tot = np.concatenate((x_tot, x))
                         if 'time' in meta_fits:
-                             # Concatenate time. Note: if we zero-center each chunk, 
-                             # the concatenated time might be discontinuous or overlapping 
-                             # in a way that restarts at 0. 
-                             # BUT for TESS crops (single sector) this is fine. 
-                             # For Multi-sector, we usually want relative time?
-                             # User requested "always start at zero". 
-                             # If we concatenate, maybe we should shift the second part?
-                             # But `dataset.py` logic for multi-sector is `tess_sectors_separate` usually.
-                             # If we are here, we might be stitching sectors linearly.
-                             # Let's trust user request "start at zero" generally implies local time.
-                             # But if we concat, we probably want continuous time?
-                             # However, user said "TESS... should be different time arrays corresponding to different cadences",
-                             # and "verify... starts at zero".
-                             # If we are stitching, let's keep it simple: Ensure the *result* starts at zero?
-                             # Or ensure *each loaded file* returns a zero-start time?
-                             # The loop suggests we might load multiple. 
-                             # If we load multiple, `time_arr` is per file.
-                             # Correct approach: Zero-center the FIRST one, and append subsequent ones relative to it?
-                             # OR just zero-center everything individually?
-                             # Given "TESS... time arrays corresponding to different cadences", 
-                             # likely we care about the structure of the *input* to the model.
-                             # If `x_tot` is concatenated, `meta_fits['time']` should be too.
-                             
-                             # Let's zero-center the *final* array or zero-center each piece?
-                             # "tess... subtract the first element from the time arrays to always start at zero"
-                             # If I zero-center `time_arr` here, then `meta_fits['time']` (the growing list) 
-                             # will be [0..T1, 0..T2] which is probably wrong for a continuous lightcurve.
-                             # BUT `x_tot` concatenation stitches them.
-                             
-                             # Actually `read_row` is rarely used for multi-sector TESS in this codebase
-                             # (usually `get_tess_crops` or `get_single_crop` is used).
-                             # `read_row` is mostly for Kepler (NPY) or fallback.
-                             # For TESS, `get_single_crop` calls `_load_single_sector`.
-                             # I should ALSO check `_load_single_sector`.
-                             
-                             # For now, let's zero-center `time_arr` implies we treat it as an independent segment.
                              pass 
                              
                         if 'time' in meta_fits:
@@ -3740,8 +3702,6 @@ class MultimodalPairDataset(LightCurveDataset):
         # But collate_multimodal_pairs handles mixed shapes now (?)
         # Actually collate_multimodal_pairs pads to max_len but doesn't necessarily enforce channel counts unless it stacks.
         # If the model expects specific channels per modality, we don't need to broadcast.
-        # But code previously did broadcast (Lines 3239). Let's keep it if consistent.
-        # Wait, previous code checked self.use_acf for spectra too.
         if target_channels > 1:
             data_tensor = data_tensor.expand(target_channels, -1).contiguous()
 
@@ -4028,6 +3988,6 @@ def collate_multimodal_pairs(batch):
             'physics': physics_batch, # [NEW]
             'physics_meta': batch[0].get('info', {}).get('physics_meta', None) # Passing meta if available, not critical but consistent
         },
-        'physics': physics_batch # Providing top-level access as well if trainer needs it there, based on user's edit `batch['physics']`
+        'physics': physics_batch  # top-level access for the trainer
     }
 

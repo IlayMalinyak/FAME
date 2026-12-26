@@ -1,7 +1,6 @@
 """
 v12 learned-truth: alignment-stage semi-supervised residual supervision.
 
-See ``memory/project_v12_learned_truth.md`` for the design + decision log.
 
 Public surface:
   LearnedTruthState       — per-(mod, target) frozen pseudo-label store
@@ -208,8 +207,7 @@ def gate_and_admit(
     overwhelm-protection design: even if top-K% would admit a large absolute
     count (huge unlabeled pool), the caller-supplied admit_limit (typically
     `min(per_refresh_cap, room_until_cumulative_cap)`) bounds how much new
-    pseudo-label mass enters the residual loss this refresh. See
-    memory/project_v12_learned_truth.md for the design log.
+    pseudo-label mass enters the residual loss this refresh.
 
     Returns ``(admitted_star_ids, frozen_labels, sample_weights)``.
 

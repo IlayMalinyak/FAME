@@ -7,11 +7,11 @@ stars that LACK the survey that measured them (drop-survey modality dropout).
 
 Two sources, both already on disk:
   * APOGEE DR17 allStar (synspec rev1):
-    ``/home/users/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv``
+    ``$FAME_DATA/apogee/allStar-dr17-synspec_rev1.csv``
     Elements: C, N, Mg, Al, Si, Mn, Ce (X_FE + _ERR + _FLAG) plus ALPHA_M (+_ERR).
     Join: APOGEE_ID == master ``apogee_id`` (2MASS-style string).
   * GALAH DR4 allstar:
-    ``/home/users/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits``
+    ``$FAME_DATA/galah/data/galah_dr4_allstar_240705.fits``
     Elements: Mg, Al, Si, Mn (overlap w/ APOGEE) + Y, Ba, Eu (neutron-capture,
     GALAH-unique) as ``x_fe`` (+ ``e_x_fe`` + ``flag_x_fe``).
     Join: sobject_id == master ``galah_sobject_id``.
@@ -41,10 +41,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from astropy.table import Table
+from util.paths import FAME_DATA
 
-MASTER_PATH = Path("/home/users/ilay.kamai/work/multimodal/multimodal_df_min2.parquet")
-APOGEE_CSV = Path("/home/users/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv")
-GALAH_FITS = Path("/home/users/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits")
+MASTER_PATH = Path(FAME_DATA, "multimodal/multimodal_df_min2.parquet")
+APOGEE_CSV = Path(FAME_DATA, "apogee/allStar-dr17-synspec_rev1.csv")
+GALAH_FITS = Path(FAME_DATA, "galah/data/galah_dr4_allstar_240705.fits")
 OUT_PATH = Path(__file__).resolve().parent / "abundance_dataset.parquet"
 
 # APOGEE elements with X_FE / X_FE_ERR / X_FE_FLAG triplets.
@@ -53,7 +54,7 @@ APOGEE_ELEMENTS = ["C", "N", "MG", "AL", "SI", "MN", "CE"]
 APOGEE_EXTRA = ["ALPHA_M"]
 # GALAH elements: lowercase x_fe / e_x_fe / flag_x_fe. Mg/Al/Si/Mn overlap APOGEE;
 # Y/Ba/Eu are the neutron-capture elements APOGEE does not measure.
-# Ca/Ti/Na/Ni/Cr added 2026-07-22 so this covers all 11 elements the
+# Ca/Ti/Na/Ni/Cr are included so this covers all 11 elements the
 # galah_abund SpectralViT encoder is supervised on (Mg Si Ca Ti Na Al Mn Ni Cr
 # Ba Y) — they become the alignment's GALAH residual-supervision targets.
 # Eu is kept but is NOT encoder-supervised (it stays a downstream-only label).

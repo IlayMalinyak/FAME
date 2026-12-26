@@ -245,7 +245,8 @@ class MixedModalitySampler(Sampler):
 
         self.w_multi = torch.as_tensor(w_multi, dtype=torch.double)
         self.w_uni = torch.as_tensor(w_uni, dtype=torch.double)
-        self.uni_frac = float(uni_frac)
+        # "pool": the unimodal stars' own share of the train set (leak-free runs, where the pool is ~0.4%, not ~15%)
+        self.uni_frac = (self.uni_pos.size / max(len(self.indices), 1) if uni_frac == "pool" else float(uni_frac))
         self.num_samples = int(num_samples) if num_samples else len(self.indices)
         self.seed = int(seed)
         self.epoch = 0

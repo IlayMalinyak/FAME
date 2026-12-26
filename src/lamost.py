@@ -34,9 +34,11 @@ from nn.utils import init_model, load_checkpoints_ddp, load_scheduler
 from nn.scheduler import WarmupScheduler
 from nn.optim import QuantileLoss, CQR
 from util.utils import *
+from util.sky_split import sky_frames
 from util.scalars import *
 from util.aggregation import aggregate_lamost_stars, analyze_twins_and_nearest_snr
 from postprocess.unimodal import postprocess_spectra, plot_reconstruction
+from util.paths import FAME_DATA, FAME_OUT, REPO, load_yaml
 
 
 MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
@@ -53,17 +55,17 @@ def get_dfs(use_aggregation=True, coord_precision=5, filter_df=False):
     def file_exists(lamost_id):
         try:
             sdir = str(lamost_id)[:4]
-            spectra_filename = f"/home/ilay.kamai/work/lamost/data/{sdir}/{lamost_id}.fits"
+            spectra_filename = f"{FAME_DATA}/lamost/data/{sdir}/{lamost_id}.fits"
             return os.path.exists(spectra_filename)
         except Exception as e:
             print(f"Error in {lamost_id}: ", e)
             return True  # don't hide errors
     try:
         print("reading twins catalog...")
-        lamost_catalog = pd.read_parquet('/home/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
+        lamost_catalog = pd.read_parquet(f'{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
     except FileNotFoundError as e:
         print('error reading twins catalog: ', e)
-        lamost_catalog = pd.read_csv('/home/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated.csv')
+        lamost_catalog = pd.read_csv(f'{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated.csv')
         lamost_catalog.columns = lamost_catalog.columns.str.replace('combined_', '', regex=False)
 
         
@@ -86,14 +88,14 @@ def get_dfs(use_aggregation=True, coord_precision=5, filter_df=False):
             lamost_catalog['n_observations'] = 1
             lamost_catalog['nearest_snr_idx'] = np.nan
         
-        lamost_catalog.to_parquet('/home/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
+        lamost_catalog.to_parquet(f'{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
     
     if filter_df:
         print("filtering df...")
         # Create boolean mask for existing files
         file_exists_mask = lamost_catalog['obsid'].progress_apply(file_exists)
         lamost_catalog = lamost_catalog[file_exists_mask].copy()
-        lamost_catalog.to_parquet('/home/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins_filtered.parquet')
+        lamost_catalog.to_parquet(f'{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins_filtered.parquet')
     
     print("\nNormalizing parameters...")
     print("values ranges: ")
@@ -107,8 +109,12 @@ def get_dfs(use_aggregation=True, coord_precision=5, filter_df=False):
     
     lamost_catalog['snr'] = lamost_catalog['snr'] / lamost_catalog['snr'].max()
     
-    train_df, val_df = train_test_split(lamost_catalog, test_size=0.2, random_state=1234)
-    test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
+    _sky = sky_frames(lamost_catalog, 'lamost', 'obsid', renorm=('snr',))
+    if _sky is not None:
+        train_df, val_df, test_df = _sky
+    else:
+        train_df, val_df = train_test_split(lamost_catalog, test_size=0.2, random_state=1234)
+        test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
     
     print("number of samples in train, val, test: ", len(train_df), len(val_df), len(test_df))
     
@@ -118,7 +124,7 @@ def get_dfs(use_aggregation=True, coord_precision=5, filter_df=False):
     return train_df, val_df, test_df
   
 
-def get_or_make_splits(cache_dir="/home/ilay.kamai/work/MultiDESA/cache_splits",
+def get_or_make_splits(cache_dir=f"{FAME_OUT}/cache_splits",
                        use_aggregation=True, coord_precision=5, filter_df=False):
     os.makedirs(cache_dir, exist_ok=True)
     train_pq = os.path.join(cache_dir, "train.parquet")
@@ -152,7 +158,7 @@ def get_dataset(df, transforms, args, split='train'):
                             id='obsid',
                             labels=args.prediction_labels,
                             twin_strategy='random',
-                            cache_dir='/home/ilay.kamai/work/MultiDESA/dataset/.triplet_cache',
+                            cache_dir=f'{REPO}/dataset/.triplet_cache',
                             split_name=split
         )
     return  SpectraDataset(args.spectra_dir,
@@ -165,8 +171,8 @@ def get_dataset(df, transforms, args, split='train'):
                             )
 
 def get_causal_model(args_dir):
-    model_args = Container(**yaml.safe_load(open(args_dir, 'r'))['CausalModel'])
-    conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+    model_args = Container(**load_yaml(args_dir)['CausalModel'])
+    conformer_args = Container(**load_yaml(args_dir)['Conformer'])
     physics_model = DualEncoder(model_args, conformer_args=conformer_args)
     noise_model = DualEncoder(model_args, conformer_args=conformer_args)
     decoder = CNNDecoder(model_args)
@@ -179,8 +185,8 @@ def get_causal_model(args_dir):
 
 
 # def get_model(args, args_dir):
-#     model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
-#     conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+#     model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
+#     conformer_args = Container(**load_yaml(args_dir)['Conformer'])
 #     model = MODELS[args.model_name](model_args, conformer_args=conformer_args)
 #     model = init_model(model, model_args)
 #     model_args = {'model_args': model_args.__dict__,
@@ -188,10 +194,10 @@ def get_causal_model(args_dir):
 #     return model, model_args
 
 def get_model(args, args_dir):
-    model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+    model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
     if args.use_meta:
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-    conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+    conformer_args = Container(**load_yaml(args_dir)['Conformer'])
     model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
     model = init_model(model, model_args)
     model_args = {'model_args': model_args.__dict__,
@@ -265,8 +271,8 @@ if __name__ == "__main__":
     _cli, _ = _parser.parse_known_args()
 
     args_dir = _cli.config or os.environ.get(
-        'MULTIDESA_CONFIG', '/home/ilay.kamai/work/MultiDESA/configs/lamost.yaml')
-    _full_cfg = yaml.safe_load(open(args_dir, 'r'))
+        'MULTIDESA_CONFIG', f'{REPO}/configs/encoders/lamost_leakfree.yaml')
+    _full_cfg = load_yaml(args_dir)
     data_args = Container(**_full_cfg['Data'])
 
     # Apply sparsity overrides to model config section
@@ -304,7 +310,7 @@ if __name__ == "__main__":
 
     # train_df, val_df, test_df = get_dfs(filter_df=True)
 
-    cache_dir = f"/home/ilay.kamai/work/MultiDESA/cache_splits/lamost_{datetime.date.today()}_{os.environ.get('SLURM_JOB_ID','nojid')}"
+    cache_dir = f"{FAME_OUT}/cache_splits/lamost_{datetime.date.today()}_{os.environ.get('SLURM_JOB_ID','nojid')}"
     train_df, val_df, test_df = get_or_make_splits(cache_dir, use_aggregation=True,
                                                coord_precision=5, filter_df=False)
     lamost_transforms = Compose([GeneralSpectrumPreprocessor(
@@ -393,7 +399,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters lamost model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
     loss_fn = CQR(quantiles=optim_args.quantiles, reduction='none')
     ssl_loss_fn = torch.nn.MSELoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=float(optim_args.max_lr), weight_decay=float(optim_args.weight_decay))
@@ -413,8 +419,9 @@ if __name__ == "__main__":
                             scheduler=None, train_dataloader=train_dataloader,
                             val_dataloader=val_dataloader, device=local_rank, num_quantiles=len(optim_args.quantiles),
                                 log_path=data_args.log_dir, range_update=None, meta_names=data_args.meta_labels, use_meta=data_args.use_meta,
-                                        accumulation_step=1, max_iter=np.inf, w_name='snr', save_aux_loss=False,
-                                  exp_name=f'{data_args.exp_name}_{data_args.model_name}',) 
+                                        accumulation_step=1, max_iter=float(os.environ.get('MAX_ITER', 'inf')), w_name='snr', save_aux_loss=False,   # MAX_ITER = smoke cap, batches per epoch
+                                  exp_name=f'{data_args.exp_name}_{data_args.model_name}',
+                                  ssl_weight=float(getattr(data_args, 'ssl_weight', 0.5)))   # 1.0 = SSL only (no label loss)
 
     complete_config = {
     "data_args": data_args.__dict__,
@@ -549,7 +556,7 @@ if __name__ == "__main__":
         # SVD Analysis
         try:
             import sys
-            sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+            sys.path.append(f'{REPO}/analysis')
             from analyze_svd_features import run_svd_analysis
             
             run_svd_analysis(
@@ -576,9 +583,9 @@ if __name__ == "__main__":
             import traceback
             traceback.print_exc()
 
-        # Isotropy Analysis (SIGReg)
+        # Isotropy Analysis
         try:
-            sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+            sys.path.append(f'{REPO}/analysis')
             from analyze_isotropy import run_isotropy_analysis
             
             run_isotropy_analysis(

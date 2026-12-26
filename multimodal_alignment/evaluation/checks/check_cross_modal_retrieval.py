@@ -9,8 +9,6 @@ own ``b`` token at (or near) rank 0.
 
 Reported per pair and averaged: recall@1 / @5 / @10 and the median rank of
 the true match. DIAGNOSTIC ONLY — does not gate progression.
-
-Spec: user-driven amendment, 2026-05-14.
 """
 from __future__ import annotations
 

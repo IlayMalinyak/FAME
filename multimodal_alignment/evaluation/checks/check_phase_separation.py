@@ -20,7 +20,7 @@ passed (pairs missing a baseline or with too few co-present labeled stars
 SKIP without failing the overall).
 
 Spec:
-    - User-driven amendment 2026-05-07 to Check 4 (which remains diagnostic).
+    - Extends Check 4 (which remains diagnostic).
     - ``specs/prompts/03_alignment_training.md`` §"Check 4" (phase-diagram
       framework these metrics build on).
 """

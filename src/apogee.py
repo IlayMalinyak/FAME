@@ -34,8 +34,10 @@ from nn.utils import init_model, load_checkpoints_ddp, load_scheduler
 from nn.scheduler import WarmupScheduler
 from nn.optim import QuantileLoss, CQR
 from util.utils import *
+from util.sky_split import sky_frames
 from util.scalars import *
 from postprocess.unimodal import postprocess_spectra, plot_reconstruction
+from util.paths import FAME_DATA, REPO, load_yaml
 
 MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
             'MultiTaskRegressor': MultiTaskRegressor, 'SpectralViT': SpectralViT,
@@ -46,7 +48,7 @@ MODELS = {'CNNEncoder': CNNEncoder, 'MultiEncoder': MultiEncoder,
 # BOUNDS = {'MAX_TEFF' : 7500, 'MIN_TEFF' : 3000, 'MAX_LOGG' : 5.0, 'MIN_LOGG' : 0, 'MAX_FE_H' : 0.5, 'MIN_FE_H' : -3}
 
 def get_dfs(filter_df=True, n_samples=None, labels=None):
-    apogee_catalog = pd.read_csv('/home/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv')
+    apogee_catalog = pd.read_csv(f'{FAME_DATA}/apogee/allStar-dr17-synspec_rev1.csv')
     apogee_catalog = apogee_catalog[apogee_catalog['SNR'] > 0]
     apogee_catalog = apogee_catalog[(apogee_catalog['TEFF'] <= 7500) & (apogee_catalog['TEFF'] >= 3000)]
     print("apogee columns: ", apogee_catalog.columns)
@@ -55,7 +57,7 @@ def get_dfs(filter_df=True, n_samples=None, labels=None):
     
     print("Filtering for existing spectra files...")
     def file_exists(apogee_id):
-        spectra_filename = f"/home/ilay.kamai/work/apogee/data/aspcapStar-dr17-{apogee_id}.fits"
+        spectra_filename = f"{FAME_DATA}/apogee/data/aspcapStar-dr17-{apogee_id}.fits"
         return os.path.exists(spectra_filename)
 
     if filter_df:
@@ -134,8 +136,12 @@ def get_dfs(filter_df=True, n_samples=None, labels=None):
         apogee_catalog = apogee_catalog.sample(n_samples)
     
     # Split the data
-    train_df, val_df = train_test_split(apogee_catalog, test_size=0.2, random_state=1234)
-    test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
+    _sky = sky_frames(apogee_catalog, 'apogee', 'APOGEE_ID', renorm=('SNR_norm',))
+    if _sky is not None:
+        train_df, val_df, test_df = _sky
+    else:
+        train_df, val_df = train_test_split(apogee_catalog, test_size=0.2, random_state=1234)
+        test_df, val_df = train_test_split(val_df, test_size=0.5, random_state=1234)
 
     print()
     
@@ -148,7 +154,7 @@ def check_bad_pixels_info(sample_apogee_id):
     """
     from astropy.io import fits
     
-    spectra_filename = f"/home/ilay.kamai/work/apogee/data/aspcapStar-dr17-{sample_apogee_id}.fits"
+    spectra_filename = f"{FAME_DATA}/apogee/data/aspcapStar-dr17-{sample_apogee_id}.fits"
     
     if not os.path.exists(spectra_filename):
         print(f"File not found: {spectra_filename}")
@@ -177,7 +183,7 @@ def get_dataset(df, transforms, args):
                             labels=args.prediction_labels)
 
 def get_model(args, args_dir):
-    model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+    model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
     resume_ckpt = getattr(args, 'resume_ckpt', '')
     if resume_ckpt:
         # Spot-requeue warm resume: load the interrupted run's best weights
@@ -186,7 +192,7 @@ def get_model(args, args_dir):
         model_args.checkpoint_path = resume_ckpt
     if args.use_meta:
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-    conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+    conformer_args = Container(**load_yaml(args_dir)['Conformer'])
     model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
     model = init_model(model, model_args)
     model_args = {'model_args': model_args.__dict__,
@@ -209,11 +215,11 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('config', nargs='?',
-                        default='/home/ilay.kamai/work/MultiDESA/configs/apogee.yaml')
+                        default=f'{REPO}/configs/encoders/apogee_leakfree.yaml')
     parser.add_argument('--resume-ckpt', default=os.environ.get('RESUME_CKPT', ''))
     cli = parser.parse_args()
     args_dir = cli.config
-    data_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Data'])
+    data_args = Container(**load_yaml(args_dir)['Data'])
     if cli.resume_ckpt and os.path.exists(cli.resume_ckpt):
         # Spot-requeue warm resume: keep writing into the interrupted run's dir
         # and warm-start from its best checkpoint (optimizer state restarts fresh).
@@ -282,7 +288,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters apogee model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
     loss_fn = CQR(quantiles=optim_args.quantiles, reduction='none')
     ssl_loss_fn = torch.nn.MSELoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=float(optim_args.max_lr), weight_decay=float(optim_args.weight_decay))
@@ -306,7 +312,8 @@ if __name__ == "__main__":
                         scheduler=scheduler, train_dataloader=train_dataloader,
                         val_dataloader=val_dataloader, device=local_rank, num_quantiles=len(optim_args.quantiles),
                             log_path=data_args.log_dir, range_update=None,
-                                    accumulation_step=1, max_iter=np.inf, w_name='SNR_norm',
+                                    accumulation_step=1, max_iter=float(os.environ.get('MAX_ITER', 'inf')), w_name='SNR_norm',   # MAX_ITER = smoke cap, batches per epoch
+                                    ssl_weight=float(getattr(data_args, 'ssl_weight', 0.5)),   # 1.0 = SSL only (no label loss)
                                     meta_names=data_args.meta_labels, use_meta=data_args.use_meta,
                                     # Opt-in: drop zero-padding / chip-gap pixels from the
                                     # reconstruction loss (~14% of the APOGEE target).
@@ -473,7 +480,7 @@ if __name__ == "__main__":
         # SVD Analysis
         try:
             import sys
-            sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+            sys.path.append(f'{REPO}/analysis')
             from analyze_svd_features import run_svd_analysis
             
             run_svd_analysis(
@@ -500,9 +507,9 @@ if __name__ == "__main__":
             import traceback
             traceback.print_exc()
         
-        # Isotropy Analysis (SIGReg)
+        # Isotropy Analysis
         try:
-            sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+            sys.path.append(f'{REPO}/analysis')
             from analyze_isotropy import run_isotropy_analysis
             
             run_isotropy_analysis(

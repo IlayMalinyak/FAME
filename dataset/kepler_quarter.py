@@ -25,6 +25,8 @@ Built by scripts/build_kepler_quarter_dataset.py (restricted to the 61726-length
 full-grid stars; consensus Prot attached where available, NaN otherwise — SSL needs no
 labels, they are for downstream probing only).
 """
+import os
+
 import numpy as np
 
 from dataset.tess_triplet import TessTripletDataset
@@ -39,7 +41,8 @@ class KeplerQuarterDataset(TessTripletDataset):
     star's stitched raw_npy light curve."""
 
     def __init__(self, df, quarter_pts=QUARTER_PTS,
-                 kepler_cadence_min=KEPLER_CADENCE_MIN, **kwargs):
+                 kepler_cadence_min=KEPLER_CADENCE_MIN, npy_dir=None, **kwargs):
+        self.npy_dir = npy_dir   # root for relative entry paths (scripts/build_kepler_window_dataset.py)
         self.quarter_pts = int(quarter_pts)
         self.kepler_cadence_min = float(kepler_cadence_min)
         super().__init__(df, **kwargs)
@@ -52,8 +55,10 @@ class KeplerQuarterDataset(TessTripletDataset):
         path = entry['path']
         k = int(entry.get('idx', 0))
         try:
+            if self.npy_dir and not os.path.isabs(path):
+                path = os.path.join(self.npy_dir, path)
             arr = np.load(path, mmap_mode='r')
-            lo = k * self.quarter_pts
+            lo = int(entry.get('off', k * self.quarter_pts))   # 'off': window start in a star with missing quarters
             seg = np.array(arr[lo:lo + self.quarter_pts], dtype=np.float32).ravel()
             if seg.size == 0:
                 raise ValueError(f'empty chunk {k} of {path} (len {len(arr)})')

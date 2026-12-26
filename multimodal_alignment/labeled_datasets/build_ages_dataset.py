@@ -36,19 +36,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from astropy.io import fits
+from util.paths import FAME_DATA, FAME_OUT
 
-ROOT       = Path("/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labeled_datasets")
+ROOT       = Path(FAME_OUT, "multimodal_alignment/labeled_datasets")
 RAW        = ROOT / "raw_catalogs" / "ages"
 INTERM     = ROOT / "crossmatched_intermediate"
 INTERM.mkdir(parents=True, exist_ok=True)
-MASTER_PATH = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 CLUSTER_AGES = ROOT / "cluster_ages_canonical.csv"
 
 # Catalog priority order for the `age_consensus` arbitration.
-# Bouma+2024 and Angus+2023 are field-gyro catalogs added 2026-05-25 from
-# /home/ilay.kamai/work/lightPred/tables/ages_dataset_gyro.csv. They
+# Bouma+2024 and Angus+2023 are field-gyro catalogs from
+# $FAME_DATA/lightPred/tables/ages_dataset_gyro.csv. They
 # replace Claytor+2024 (only ~800 reliable stars, Prot-only with no
-# independent age-error, dropped on user instruction).
+# independent age-error).
 #
 # Priority placement: bouma_2024 and angus_2023 land BETWEEN cluster ages
 # and the broad-coverage isochrone catalogs. Reasoning — field gyro from
@@ -66,17 +67,17 @@ PRIORITY_ORDER = [
     "godoy_rivera_2025", "kounkel_2022",
 ]
 
-GYRO_CSV_PATH = "/home/ilay.kamai/work/lightPred/tables/ages_dataset_gyro.csv"
-# 2026-06-02: dedicated gyro-interp (Bouma+ tool) run on the McQuillan+2014 Q14
+GYRO_CSV_PATH = f"{FAME_DATA}/lightPred/tables/ages_dataset_gyro.csv"
+# Dedicated gyro-interp (Bouma+ tool) run on the McQuillan+2014 Q14
 # Kepler rotation sample — 28,759 stars / 26,867 valid ages. Added as its own
 # catalog because the curated GYRO_CSV's `bouma24` ref is the small published
 # Bouma+2024 catalog (4.5k, mostly TESS → only ~400 survive the >=2-modality
 # master cut), whereas this all-Kepler table reaches ~9.6k stars in master.
-# Placed ABOVE angus_2023 in PRIORITY_ORDER (user decision): gyro-interp ships
+# Placed ABOVE angus_2023 in PRIORITY_ORDER: gyro-interp ships
 # proper asymmetric posteriors, so it wins the ~6.3k stars both cover.
-GYROINTERP_CSV_PATH = "/home/ilay.kamai/work/lightPred/tables/gyrointerp_mcQ14_4.csv"
+GYROINTERP_CSV_PATH = f"{FAME_DATA}/lightPred/tables/gyrointerp_mcQ14_4.csv"
 
-# 2026-06-03: gyro-interp (Bouma+ tool) run on the TARS TESS short-period
+# Gyro-interp (Bouma+ tool) run on the TARS TESS short-period
 # rotators that fall in the >=2-modality master (96,397 stars, 3800<=Teff<=6200,
 # P>0). The whole point is a GENUINELY YOUNG age catalog: 47,589 (49%) come in
 # under 1 Gyr, vs the field-gyro catalogs that are ~87% older than 1 Gyr.
@@ -389,16 +390,16 @@ def load_galah_dr4(master: pd.DataFrame) -> pd.DataFrame:
     return _save(df, "galah_dr4")
 
 
-# NOTE: Claytor+2024 loader removed 2026-05-25. The catalog ships Prot only
+# NOTE: no Claytor+2024 loader. The catalog ships Prot only
 # (gyro-derived age inferred from Prot+color), no independent calibration —
 # error bars from Claytor's MRT are E_age/e_age (asymmetric), but the gyro
 # regression used to derive `age` from `prot` was the dominant systematic
-# (per user assessment). Replaced by Bouma+2024 which has explicit
+# Replaced by Bouma+2024 which has explicit
 # gyro/Li-consistency flags and uses the more recent Kepler rotation set.
 
 
 def _load_gyro_csv() -> pd.DataFrame:
-    """One-shot reader for the user-curated gyro catalog at GYRO_CSV_PATH.
+    """One-shot reader for the curated gyro catalog at GYRO_CSV_PATH.
 
     Returns the raw CSV; per-catalog loaders filter by ``age_ref``.
     """
@@ -462,7 +463,7 @@ def load_angus_2023(master: pd.DataFrame, gyro: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_gyrointerp_mcq14(master: pd.DataFrame) -> pd.DataFrame:
-    """User's own gyro-interp (Bouma+ tool) run on the McQuillan+2014 Q14 Kepler
+    """Gyro-interp (Bouma+ tool) run on the McQuillan+2014 Q14 Kepler
     rotation sample. CSV cols: KID, age, e_age_up, e_age_low — ages in **Myr**,
     valid only 0.05–5 Gyr (the tool's calibration ceiling). Bridge KID ->
     gaia_source_id via the master parquet (kepler modality). No Prot column in
@@ -616,7 +617,7 @@ def main():
         "angus_2023":          load_angus_2023(master, gyro_csv),
         # NOTE: abk2026 / godoy_rivera_2025 not loaded — ABK+2026 data not yet
         # publicly available (Zenodo placeholder), Godoy-Rivera 2025 release
-        # does not contain ages directly. claytor_2024 removed 2026-05-25
+        # does not contain ages directly. claytor_2024 not used
         # (gyro-only Prot input, replaced by bouma_2024 above).
     }
 

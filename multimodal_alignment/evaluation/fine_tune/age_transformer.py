@@ -192,7 +192,7 @@ class AgeTransformer(nn.Module):
     """Token bus over the aligned per-modality (shared, residual) slots.
 
     ``token_mode`` selects WHICH streams reach the head. Default ``"both"`` is
-    the published configuration and is byte-identical to the pre-2026-07-31 code.
+    the published configuration.
 
       ``both``        2M tokens: (shared 64, residual 192) per modality.
       ``shared_mean`` ONE token: the modality-mean shared vector
@@ -201,8 +201,7 @@ class AgeTransformer(nn.Module):
     🔑 Why ``shared_mean`` exists. ``both`` feeds the head 192 residual dims per
     modality against 64 shared ones, and the residual is the stream the
     alignment's smoothness term provably does NOT touch (the residual Fourier
-    node ladders are byte-identical between the L_smooth arms — see
-    docs/lsmooth_ablation_diagnostics.md §4). Any alignment-loss ablation read
+    node ladders are byte-identical between the L_smooth arms). Any alignment-loss ablation read
     through ``both`` is therefore diluted by a 3:1 majority of unaffected
     features. ``shared_mean`` is the undiluted probe, and it is not an arbitrary
     pooling: s̄ is EXACTLY the vector the smoothness penalty is computed on
@@ -217,7 +216,9 @@ class AgeTransformer(nn.Module):
     both within one encoder.
     """
 
-    TOKEN_MODES = ("both", "shared_mean")
+    TOKEN_MODES = ("both", "shared_mean", "shared_mean_res")
+    # shared_mean_res: ONE token for the modality-mean shared vector (the shared stream is
+    # one star-level quantity, not M copies) + one RESIDUAL token per present modality -> 1+M tokens.
 
     def __init__(self, backbone, mods, d_shared, d_res, *,
                  d_model=256, n_heads=8, n_layers=6, ffn=1024, dropout=0.1,
@@ -225,6 +226,8 @@ class AgeTransformer(nn.Module):
         super().__init__()
         self.backbone = backbone
         self.mods = list(mods)
+        if "astrometry" in getattr(backbone, "modality_names", ()) and "astrometry" not in self.mods:
+            self.mods.append("astrometry")  # stage 3: the head also reads the astrometry tokens
         self.freeze_backbone = freeze_backbone
         # None -> the module-level default, which each CLI sets once from
         # --token-mode and prints. Explicit kwarg always wins.
@@ -234,7 +237,8 @@ class AgeTransformer(nn.Module):
                              f"got {self.token_mode!r}")
         self.shared_proj = nn.Linear(d_shared, d_model)
         self.res_proj = nn.Linear(d_res, d_model)
-        n_tok = 2 * len(self.mods)             # (shared, residual) per modality
+        n_tok = (1 + len(self.mods) if self.token_mode == "shared_mean_res"
+                 else 2 * len(self.mods))      # (shared, residual) per modality; byte-identical for the old modes
         # token-slot embedding identifies which (modality, branch) each slot is.
         self.slot_emb = nn.Parameter(torch.randn(n_tok, d_model) * 0.02)
         self.cls = nn.Parameter(torch.randn(1, d_model) * 0.02)
@@ -260,6 +264,11 @@ class AgeTransformer(nn.Module):
         """Shared trunk: encode the (shared, residual) token bus and return the
         normalized CLS feature [B, d_model]. Heads read from this."""
         bb_ctx = torch.no_grad() if self.freeze_backbone else contextlib.nullcontext()
+        if "astrometry" in getattr(self.backbone, "modality_names", ()) and "astrometry" not in z_dict:
+            # Stage 3 runs (aux_as_modality): astrometry enters as its own seat, same rule as AlignmentModule.forward.
+            z_dict = {**z_dict, "astrometry": aux.to(next(iter(z_dict.values())).dtype)}
+            mask_dict = {**mask_dict, "astrometry": torch.ones_like(aux[:, 12], dtype=torch.bool)
+                         if getattr(self.backbone, "aux_always_present", False) else aux[:, 12] > 0.5}
         with bb_ctx:
             s, rdict = self.backbone(z_dict, mask_dict, aux)
         B = aux.shape[0]
@@ -282,6 +291,18 @@ class AgeTransformer(nn.Module):
                              pad], dim=1)
             z = self.encoder(x, src_key_padding_mask=kpm)
             return self.norm(z[:, 0])
+
+        if self.token_mode == "shared_mean_res":
+            S = torch.stack([s[m] for m in self.mods], dim=1)            # [B,M,d_s]
+            Msk = torch.stack([mask_dict[m] for m in self.mods], dim=1)  # [B,M]
+            cnt = Msk.sum(dim=1, keepdim=True)
+            sbar = (S * Msk.unsqueeze(-1).to(S.dtype)).sum(dim=1) / cnt.clamp_min(1).to(S.dtype)
+            toks = [self.shared_proj(sbar) + self.slot_emb[0]]
+            toks += [self.res_proj(rdict[m]) + self.slot_emb[1 + j] for j, m in enumerate(self.mods)]
+            pads = [cnt.squeeze(1) == 0] + [~mask_dict[m] for m in self.mods]
+            x = torch.cat([self.cls.expand(B, -1).unsqueeze(1), torch.stack(toks, dim=1)], dim=1)   # [B, 2+M, d]
+            kpm = torch.cat([torch.zeros(B, 1, dtype=torch.bool, device=x.device), torch.stack(pads, dim=1)], dim=1)
+            return self.norm(self.encoder(x, src_key_padding_mask=kpm)[:, 0])
 
         toks, pads = [], []
         for j, m in enumerate(self.mods):
@@ -610,8 +631,8 @@ def cluster_equality_loss_icc(pred_norm, cluster_ids_b, p_member_b,
     Same grouping as ``cluster_equality_loss`` but the pooled within-group
     Huber residual is divided by the between-star variance of the grouped
     predictions in the batch. The plain Huber(delta) term is minimised by a
-    collapsed (constant) predictor — job 216245 drove eq_loss to 0.006 while
-    NGC-752 went flat — whereas this ratio is scale-free: it only rewards
+    collapsed (constant) predictor (eq_loss can reach 0.006 while
+    NGC-752 goes flat) — whereas this ratio is scale-free: it only rewards
     pairs agreeing MORE than unrelated stars do. ``var_floor`` is a pure
     numerical epsilon: any sizeable floor makes the ratio s²W/(s²B+f) GROW
     with the prediction scale s, i.e. re-creates a gradient toward collapse
@@ -1002,7 +1023,7 @@ def save_fitted_head(head_dir, extras, *, mods, d_shared, d_res, arch,
     print(f"[save-head] -> {head_dir}")
 
 
-def load_fitted_head(head_dir, module, device):
+def load_fitted_head(head_dir, module, device, xp_encoder=None):
     """Rebuild a saved head (see ``save_fitted_head``) into the same extras
     dict train_predict(return_extras=True) returns: {model, y_mean, y_std,
     q_cal, y_cal}. ``module`` supplies the backbone skeleton from the base
@@ -1013,9 +1034,16 @@ def load_fitted_head(head_dir, module, device):
     blob = torch.load(head_dir / "head_state.pt", map_location="cpu",
                       weights_only=False)
     backbone = copy.deepcopy(module.latent_backbone)
+    arch = dict(blob["arch"])
+    flow = arch.pop("flow", None)
     model = AgeTransformer(
         backbone, list(blob["mods"]), blob["d_shared"], blob["d_res"],
-        n_quantiles=len(QUANTILES), **blob["arch"]).to(device)
+        n_quantiles=len(QUANTILES), **arch)
+    if flow is not None:
+        model.head = FlowHead(arch["d_model"], **flow)
+    model = model.to(device)
+    if xp_encoder is not None:   # arms saved with an unfrozen XP encoder (xp_encoder_finetune) carry its weights
+        model.xp_encoder = xp_encoder
     model.load_state_dict(blob["state_dict"])
     model.eval()
     cal = np.load(head_dir / "cqr_cal.npz")
@@ -1488,6 +1516,252 @@ def cqr_adjust_grouped(q_cal, y_cal, g_cal, q_te, g_te, min_n=50):
     return out, used
 
 
+def inv_cdf(p, edges, qs=QUANTILES):
+    """(B, n) cell probabilities (rows sum to 1), (n+1,) cell edges -> (B, len(qs)) inverse CDF, piecewise-uniform within cells"""
+    cdf = p.cumsum(-1)
+    qt = torch.tensor(qs, dtype=p.dtype, device=p.device).expand(len(p), -1).contiguous()
+    j = torch.searchsorted(cdf, qt).clamp(max=p.shape[1] - 1)
+    lo = cdf.gather(1, j) - p.gather(1, j)
+    f = ((qt - lo) / p.gather(1, j).clamp(min=1e-12)).clamp(0, 1)
+    return edges[j] + f * (edges[j + 1] - edges[j])
+
+
+# Flow-head posterior grid, 0.005 dex from 0.8 Myr to 17.8 Gyr (labels span -3.0..1.64; the 74 train labels
+# above 1.25 are seismic outliers older than the Universe and sit beyond the grid, as BinnedPrior caps at 14 Gyr)
+LOGAGE_GRID = np.round(np.arange(-3.1, 1.25 + 1e-9, 0.005), 6)
+
+
+def grid_cells(grid):
+    """(G,) increasing grid points -> (G+1,) edges of the cells centred on them (for inv_cdf)"""
+    h = (grid[1:] - grid[:-1]) / 2
+    return torch.cat([grid[:1] - h[:1], grid[:-1] + h, grid[-1:] + h[-1:]])
+
+
+def grid_modes(p, grid, frac=0.1):
+    """(B, G) density on the grid -> mode (B,) and the number of local maxima above frac x the peak (B,): the bimodality flag"""
+    pad = torch.nn.functional.pad(p, (1, 1), value=-1.0)
+    c = pad[:, 1:-1]
+    pk = (c > pad[:, :-2]) & (c >= pad[:, 2:]) & (c > frac * p.amax(1, keepdim=True))
+    return grid[p.argmax(1)], pk.sum(1)
+
+
+class FlowHead(nn.Module):
+    """The AgeTransformer's last layer as a 1-D conditional normalizing flow over STANDARDISED log age
+    (neural spline flow, Durkan+2019 arXiv:1906.04032, via zuko, Rozet+; a flow posterior for stellar ages: Van-Lane+2024
+    ChronoFlow arXiv:2412.12244), context = the pooled CLS feature. A 1-D flow is a monotone map y -> u ~ N(0, 1), so the
+    quantiles are exact, q_p = f^-1(Phi^-1(p)): forward returns the QUANTILES and every quantile-head consumer is unchanged."""
+
+    def __init__(self, d_model, bins=8, transforms=3, hidden=(128, 128)):
+        super().__init__()
+        import zuko
+        self.flow = zuko.flows.NSF(features=1, context=d_model, bins=bins, transforms=transforms, hidden_features=list(hidden))
+        self.register_buffer("u", torch.special.ndtri(torch.tensor(QUANTILES, dtype=torch.float32)))
+
+    def forward(self, ctx):
+        with torch.autocast(ctx.device.type, enabled=False):   # splines in fp32, also under the trainer's bf16 autocast
+            return self.flow(ctx.float()).transform.inv(self.u[:, None, None].expand(-1, len(ctx), 1))[..., 0].T
+
+    def log_prob(self, ctx, y):
+        """(B, d) context, (B, K) standardised log ages -> (B, K) log density"""
+        with torch.autocast(ctx.device.type, enabled=False):
+            return self.flow(ctx.float()).log_prob(y.float().T[..., None]).T
+
+
+class NLE(nn.Module):
+    """One neural likelihood p(t | log age [, BP-RP]) over k standardised PLS scores t (neural likelihood
+    estimation, Papamakarios+2019 arXiv:1805.07226; NSF, Durkan+2019 arXiv:1906.04032; as encoTESS ext/encotess/encotess/age.py),
+    mixed with a uniform outlier density over the padded fit box, so a star off the fit manifold falls back to the prior."""
+
+    def __init__(self, k, n_ctx, lo, hi, ctx_mean, ctx_std, transforms=4, hidden=(64, 64)):
+        super().__init__()
+        import zuko
+        self.flow = zuko.flows.NSF(features=k, context=n_ctx, transforms=transforms, hidden_features=list(hidden))
+        self.logit_eps = nn.Parameter(torch.tensor(-4.6))   # ASSUMPTION: outlier fraction starts at 1%, then learned
+        f32 = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.float32)
+        self.register_buffer("log_u", -torch.log(f32(hi) - f32(lo)).sum())
+        self.register_buffer("cm", f32(ctx_mean)); self.register_buffer("cs", f32(ctx_std))
+
+    def forward(self, t, ctx):
+        """(..., k) scores, (..., n_ctx) raw context (log age [Gyr][, BP-RP]) -> (...) log likelihood"""
+        e = torch.sigmoid(self.logit_eps)
+        return torch.logaddexp(torch.log1p(-e) + self.flow((ctx - self.cm) / self.cs).log_prob(t), torch.log(e) + self.log_u)
+
+
+def fit_nle(T, A, W, C=None, *, seed=0, device="cpu", max_epochs=400, patience=25, batch=4096, lr=1e-3):
+    """T (n, k) scores per star, A (n, K) raw log-age labels, W (n, K) weights (0 = absent), C (n,) BP-RP or None -> (NLE, info).
+    Fit on the W-weighted (star, label) pairs, so the implied age prior is the W-weighted label distribution; early stopping
+    on the weighted NLL of 20% of the STARS (all their labels held out together)."""
+    torch.manual_seed(seed)
+    rng = np.random.RandomState(seed)
+    va = rng.rand(len(T)) < 0.2
+    r, kk = np.nonzero(W > 0)
+    ctx = A[r, kk][:, None] if C is None else np.c_[A[r, kk], C[r]]
+    pad = T.std(0)   # ASSUMPTION: outlier box = fit range padded by 1 sd per score
+    nle = NLE(T.shape[1], ctx.shape[1], T.min(0) - pad, T.max(0) + pad, ctx[~va[r]].mean(0), ctx[~va[r]].std(0)).to(device)
+    tt, cc, ww = (torch.as_tensor(np.asarray(a, np.float32), device=device) for a in (T[r], ctx, W[r, kk]))
+    fi, vi = np.flatnonzero(~va[r]), np.flatnonzero(va[r])
+    opt = torch.optim.Adam(nle.parameters(), lr=lr)
+    nll = lambda i: -(ww[i] * nle(tt[i], cc[i])).sum() / ww[i].sum()
+    best, best_state, bad = float("inf"), None, 0
+    for ep in range(max_epochs):
+        nle.train()
+        o = rng.permutation(fi)
+        for s in range(0, len(o), batch):
+            opt.zero_grad(set_to_none=True)
+            loss = nll(o[s:s + batch])
+            loss.backward()
+            opt.step()
+        nle.eval()
+        with torch.no_grad():
+            v = float(nll(vi))
+        if v < best - 1e-4:
+            best, bad, best_state = v, 0, copy.deepcopy(nle.state_dict())
+        else:
+            bad += 1
+        if bad >= patience:
+            break
+    nle.load_state_dict(best_state)
+    return nle.eval(), {"best_val_nll": best, "stopped_epoch": ep, "n_pairs_fit": len(fi), "n_pairs_val": len(vi),
+                        "outlier_frac": float(torch.sigmoid(nle.logit_eps))}
+
+
+class NLEAge(nn.Module):
+    """Arm 23b: likelihood x prior on LOGAGE_GRID from a trained flow-head AgeTransformer net: t = PLS-k scores of its pooled
+    CLS feature; stars with a finite colour[idx] use the colour likelihood nle_c, the rest nle. forward(z, mask, aux, idx) -> raw
+    log-age quantiles (extras y_mean=0, y_std=1)."""
+
+    def __init__(self, net, x_mean, x_std, rot, t_mean, t_std, nle, nle_c, log_prior, colour):
+        super().__init__()
+        self.net, self.nle, self.nle_c = net, nle, nle_c
+        for name, a in (("x_mean", x_mean), ("x_std", x_std), ("rot", rot), ("t_mean", t_mean), ("t_std", t_std),
+                        ("log_prior", log_prior), ("grid", LOGAGE_GRID),
+                        ("colour", np.full(1, np.nan) if colour is None else colour)):
+            self.register_buffer(name, torch.as_tensor(np.asarray(a), dtype=torch.float32))
+        self.register_buffer("edges", grid_cells(self.grid))
+
+    def grid_logpost(self, z, mask, aux, idx, chunk=256):
+        x = self.net._cls_feature(z, mask, aux).float()
+        t = (((x - self.x_mean) / self.x_std) @ self.rot - self.t_mean) / self.t_std
+        out = []
+        for s in range(0, len(t), chunk):
+            tb, G = t[s:s + chunk], len(self.grid)
+            a = self.grid[:, None, None].expand(G, len(tb), 1)
+            ll = self.nle(tb.expand(G, -1, -1), a)                                 # (G, B)
+            if self.nle_c is not None:
+                c = self.colour[idx[s:s + chunk]]
+                llc = self.nle_c(tb.expand(G, -1, -1), torch.cat([a, torch.nan_to_num(c)[None, :, None].expand(G, -1, 1)], -1))
+                ll = torch.where(torch.isfinite(c), llc, ll)
+            out.append(torch.log_softmax(ll.T + self.log_prior, -1))
+        return torch.cat(out)
+
+    def forward(self, z, mask, aux, idx):
+        return inv_cdf(self.grid_logpost(z, mask, aux, idx).exp(), self.edges)
+
+
+def fit_nle_age(net, batch, fit, Y, V, y_primary, tr, *, k=6, prior="train", colour=None, seed=42, device="cpu", smooth=0.05):
+    """Arm 23b on a trained flow-head AgeTransformer net. batch(idx) -> (z, mask, aux) of store rows; fit = rows the PLS
+    projection and the likelihoods are fit on; tr = all train rows (the 'train' prior = their V-weighted label histogram on
+    LOGAGE_GRID, Gaussian-smoothed by `smooth` dex, with the 1% uniform floor of BinnedPrior); colour = (N,) BP-RP (NaN =
+    missing -> the no-colour likelihood) or None. -> (NLEAge, info)"""
+    from sklearn.cross_decomposition import PLSRegression
+    net.eval()
+    with torch.no_grad():
+        X = torch.cat([net._cls_feature(*batch(fit[s:s + 4096])).float() for s in range(0, len(fit), 4096)]).cpu().numpy()
+    pls = PLSRegression(n_components=k, scale=True).fit(X, y_primary[fit])
+    T = pls.transform(X)
+    tm, ts = T.mean(0), T.std(0)
+    T = (T - tm) / ts
+    nle, info = fit_nle(T, Y[fit], V[fit], seed=seed, device=device)
+    info = {"k": k, "prior": prior, "n_fit_stars": len(fit), "pls_r2_fit": float(pls.score(X, y_primary[fit])), "nle": info}
+    nle_c = None
+    if colour is not None:
+        ok = np.isfinite(colour[fit])
+        nle_c, info["nle_colour"] = fit_nle(T[ok], Y[fit][ok], V[fit][ok], colour[fit][ok], seed=seed, device=device)
+    G = len(LOGAGE_GRID)
+    if prior == "uniform":
+        lp = np.zeros(G)
+    else:
+        lab = V[tr] > 0
+        edges = grid_cells(torch.tensor(LOGAGE_GRID)).numpy()
+        h, _ = np.histogram(np.clip(Y[tr][lab], edges[0], edges[-1] - 1e-9), edges, weights=V[tr][lab])
+        ker = np.exp(-0.5 * (np.arange(-50, 51) * 0.005 / smooth) ** 2)   # ASSUMPTION: 0.05 dex smoothing, +-5 sigma kernel
+        h = np.convolve(h, ker / ker.sum(), mode="same")
+        lp = np.log(h / h.sum() + 0.01 / G)
+    return NLEAge(net, pls._x_mean, pls._x_std, pls.x_rotations_, tm, ts, nle, nle_c, lp, colour).to(device), info
+
+
+class BinnedPrior(nn.Module):
+    """Fix 3 (plan doc 12.29): age as log-age bins with logit adjustment (Menon+2021, arXiv:2007.07314;
+    label shift: Lipton+2018, arXiv:1802.03916). In training the star's (regime x modality) log prior is
+    added to the head logits, so the head only learns the evidence; at inference the regime prior pooled
+    over modalities is added instead, so the answer no longer depends on which instruments saw the star.
+    Labels enter as a two-hot over bin centres (expectation = the label exactly).
+
+    group: (N,) train-prior group per store row; infer_of_group: (G,) inference-prior group of each group.
+    Priors are V-weighted label histograms of the train rows idx (the weights the loss sees)."""
+
+    def __init__(self, Y, V, idx, group, infer_of_group, n_bins=48, alpha=0.01):
+        super().__init__()
+        lab = V[idx] > 0
+        y = Y[idx][lab]
+        # ASSUMPTION: top edge capped at 14 Gyr (a few seismic labels reach 44 Gyr); older labels sit in the top bin
+        edges = np.linspace(y.min() - 0.05, min(y.max(), np.log10(14.0)) + 0.05, n_bins + 1)
+        self.register_buffer("edges", torch.tensor(edges, dtype=torch.float32))
+        self.register_buffer("centers", (self.edges[1:] + self.edges[:-1]) / 2)
+        G, Gi = int(group.max()) + 1, int(infer_of_group.max()) + 1
+        r, k = np.nonzero(lab)
+        i, w = (t.numpy() for t in self.twohot(torch.tensor(Y[idx][r, k], dtype=torch.float32)))
+        g, v = group[idx][r], V[idx][r, k]
+        h = np.zeros((G, n_bins))
+        np.add.at(h, (g, i), v * (1 - w)); np.add.at(h, (g, i + 1), v * w)
+        hi = np.zeros((Gi, n_bins)); np.add.at(hi, infer_of_group, h)
+
+        def logp(hh, fallback):
+            # ASSUMPTION: alpha = 1% of a group's mass spread evenly (keeps empty bins finite); an empty group uses fallback
+            m = hh.sum(axis=1, keepdims=True)
+            p = np.where(m > 0, (hh + alpha * m / n_bins) / np.maximum((1 + alpha) * m, 1e-12), fallback)
+            return np.log(p)
+        pooled = (h.sum(0) + alpha * h.sum() / n_bins) / ((1 + alpha) * h.sum())
+        lp_inf = logp(hi, pooled)
+        self.register_buffer("lp_tr", torch.tensor(logp(h, np.exp(lp_inf[infer_of_group])), dtype=torch.float32))
+        self.register_buffer("lp_inf", torch.tensor(lp_inf[infer_of_group], dtype=torch.float32))
+        self.mass = h.sum(axis=1)
+
+    def twohot(self, y):
+        c = self.centers
+        i = (torch.searchsorted(c, y.contiguous()) - 1).clamp(0, len(c) - 2)
+        w = ((y - c[i]) / (c[i + 1] - c[i])).clamp(0, 1)
+        return i, w
+
+    def ce(self, logits, Y, g):
+        """(B, nb) logits, (B, K) labels, (B,) groups -> (B, K) cross-entropy under the TRAIN prior."""
+        logp = torch.log_softmax(logits + self.lp_tr[g], dim=-1)
+        i, w = self.twohot(Y)
+        return -((1 - w) * logp.gather(1, i) + w * logp.gather(1, i + 1))
+
+    def probs(self, logits, g):
+        return torch.softmax(logits + self.lp_inf[g], dim=-1)
+
+    def expect(self, logits, g):
+        return (self.probs(logits, g) * self.centers).sum(-1)
+
+    def quantiles(self, logits, g, qs=QUANTILES):
+        """inverse CDF of the inference posterior, piecewise-uniform within bins -> (B, len(qs)) log age"""
+        return inv_cdf(self.probs(logits, g), self.edges, qs)
+
+
+class BinnedAge(nn.Module):
+    """AgeTransformer (bin logits) + BinnedPrior -> quantiles under the inference prior; idx = store rows."""
+
+    def __init__(self, model, bp, group):
+        super().__init__()
+        self.model, self.bp = model, bp
+        self.register_buffer("g", torch.as_tensor(np.asarray(group), dtype=torch.long))
+
+    def forward(self, z_dict, mask_dict, aux, idx):
+        return self.bp.quantiles(self.model(z_dict, mask_dict, aux).float(), self.g[idx])
+
+
 def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
                              freeze_backbone, d_model, n_heads, n_layers, ffn,
                              dropout, lr_head, lr_backbone, weight_decay,
@@ -1496,8 +1770,15 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
                              cluster_ids=None, p_member=None,
                              cluster_lambda=0.0, cluster_huber_delta=0.1,
                              cluster_pack_K=8, cluster_pack_k=8,
-                             eq_form='huber', cal_groups=None):
-    """eq_form: 'huber' (plain within-group Huber) or 'icc' (variance-
+                             eq_form='huber', cal_groups=None, modality_dropout=0.0,
+                             binned=None, xp_encoder=None, lr_xp_encoder=1e-5, flow=None):
+    """flow: None or FlowHead kwargs -> the last layer is a conditional flow: the V-weighted NLL of the
+    standardised labels replaces the pinball loss (early stopping on the weighted val NLL), coevality reads the flow median.
+    xp_encoder: None, or the Gaia SpectralViT an XPStore (xp_encoder_finetune) runs on raw XP: it is attached to the
+    model (state_dict, train/eval, best-state restore, save) and trained in its own param group at lr_xp_encoder.
+    binned: None (quantile head) or dict(group=(N,) int, infer_of_group=(G,) int, n_bins) -> bin head
+    with logit adjustment (BinnedPrior, fix 3); predictions/extras then come from a BinnedAge model.
+    eq_form: 'huber' (plain within-group Huber) or 'icc' (variance-
     normalised, collapse-immune; see cluster_equality_loss_icc).
     cal_groups: (N,) object array (e.g. primary label source) -> CQR is
     calibrated per group (cqr_adjust_grouped) and extras carry g_cal.
@@ -1517,6 +1798,14 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
 
     y_mean = float(np.nanmean(yP[tr]))
     y_std = float(np.nanstd(yP[tr]) + 1e-6)
+    bp = None
+    if binned is not None:   # bins live in raw log age: identity standardization keeps every caller's *y_std+y_mean valid
+        y_mean, y_std = 0.0, 1.0
+        bp = BinnedPrior(Y, V, tr, np.asarray(binned['group']), np.asarray(binned['infer_of_group']),
+                         n_bins=binned.get('n_bins', 48)).to(device)
+        G_t = torch.as_tensor(np.asarray(binned['group']), dtype=torch.long, device=device)
+        print(f"  [binned] {bp.edges.numel() - 1} bins {bp.edges[0]:.2f}..{bp.edges[-1]:.2f} log Gyr; "
+              f"{int((bp.mass > 0).sum())}/{len(bp.mass)} prior groups with labels")
     Yz = np.where(V > 0, (Y - y_mean) / y_std, 0.0).astype(np.float32)
 
     perm = rng.permutation(len(tr))
@@ -1528,10 +1817,15 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
     model = AgeTransformer(
         backbone, store.mods, module.config.d_shared, module.config.d_res,
         d_model=d_model, n_heads=n_heads, n_layers=n_layers, ffn=ffn,
-        dropout=dropout, n_quantiles=len(QUANTILES),
+        dropout=dropout, n_quantiles=len(QUANTILES) if bp is None else bp.edges.numel() - 1,
         freeze_backbone=freeze_backbone).to(device)
+    assert flow is None or bp is None, 'flow and binned heads are exclusive'
+    if flow is not None:
+        model.head = FlowHead(d_model, **flow).to(device)
+    if xp_encoder is not None:
+        model.xp_encoder = xp_encoder.requires_grad_(True)
     head_params = [p for n, p in model.named_parameters()
-                   if not n.startswith("backbone.") and p.requires_grad]
+                   if not n.startswith(("backbone.", "xp_encoder.")) and p.requires_grad]
     n_head_params = sum(p.numel() for p in head_params)
     print(f"  [multilabel] head d_model={d_model} n_layers={n_layers} "
           f"-> {n_head_params/1e6:.2f}M head params; K={Y.shape[1]} labels; "
@@ -1542,21 +1836,46 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
               if n.startswith("backbone.") and p.requires_grad]
         groups.append({"params": bb, "lr": lr_backbone,
                        "weight_decay": weight_decay})
+    if xp_encoder is not None:
+        groups.append({"params": list(xp_encoder.parameters()), "lr": lr_xp_encoder, "weight_decay": weight_decay})
+        print(f"  [xp-ft] XP encoder trainable: {sum(p.numel() for p in xp_encoder.parameters())/1e6:.2f}M params, lr={lr_xp_encoder:g}")
     opt = torch.optim.AdamW(groups)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max_epochs)
     loss_fn = _cqr_loss()
 
     Yz_t = torch.from_numpy(Yz).to(device)              # (N, K)
+    Y_t = torch.from_numpy(Y).to(device)                # raw log age, bin targets
     V_t = torch.from_numpy(V).to(device)                # (N, K)
 
-    def run_loss(b_idx):
+    SURVEY_MODS = ('lamost', 'apogee', 'galah')   # spectra only: Kepler is a light curve, a real age signal, never hidden
+
+    def mdrop(mask):
+        """Modality dropout: old labels are ~95% survey-spectrum stars, so the model learned
+        'no spectrum => young'. Hide all LAMOST/APOGEE/GALAH tokens of a training star with prob p, only if it keeps another modality."""
+        if modality_dropout <= 0:
+            return mask
+        alt = [mask[m].bool() for m in mask if m not in SURVEY_MODS]
+        if not alt:
+            return mask
+        has_alt = torch.stack(alt).any(0)
+        drop = (torch.rand(has_alt.shape, device=has_alt.device) < modality_dropout) & has_alt
+        return {m: ((v.bool() & ~drop).to(v.dtype) if m in SURVEY_MODS else v) for m, v in mask.items()}
+
+    def run_loss(b_idx, train=False):
         z, mask, aux = store.batch(b_idx)
+        if train:
+            mask = mdrop(mask)
         bt = torch.from_numpy(np.ascontiguousarray(b_idx)).to(device)
         with torch.amp.autocast("cuda", enabled=device.type == "cuda",
                                 dtype=torch.bfloat16):
-            pred = model(z, mask, aux).float()          # [B, n_q]
-            per = loss_fn(pred.unsqueeze(1), Yz_t[bt])  # [B, K, n_q]
-            per = (per.sum(dim=-1) * V_t[bt]).sum(dim=-1)   # [B]
+            pred = (model if flow is None else model._cls_feature)(z, mask, aux).float()   # [B, n_q] / [B, n_bins] logits / [B, d] flow context
+            if flow is not None:
+                per = -(model.head.log_prob(pred, Yz_t[bt]) * V_t[bt]).sum(dim=-1)
+            elif bp is not None:
+                per = (bp.ce(pred, Y_t[bt], G_t[bt]) * V_t[bt]).sum(dim=-1)
+            else:
+                per = loss_fn(pred.unsqueeze(1), Yz_t[bt])  # [B, K, n_q]
+                per = (per.sum(dim=-1) * V_t[bt]).sum(dim=-1)   # [B]
         vw = V_t[bt].sum(dim=-1)
         return per.sum() / vw.sum().clamp(min=1e-6), float(vw.sum())
 
@@ -1582,18 +1901,27 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
 
     def run_loss_cluster(b_idx):
         z, mask, aux = store.batch(b_idx)
+        mask = mdrop(mask)   # training-only path
         bt = torch.from_numpy(np.ascontiguousarray(b_idx)).to(device)
         with torch.amp.autocast("cuda", enabled=device.type == "cuda",
                                 dtype=torch.bfloat16):
-            pred = model(z, mask, aux).float()
-            per = loss_fn(pred.unsqueeze(1), Yz_t[bt])
-            per = (per.sum(dim=-1) * V_t[bt]).sum(dim=-1)
+            pred = (model if flow is None else model._cls_feature)(z, mask, aux).float()
+            if flow is not None:
+                per = -(model.head.log_prob(pred, Yz_t[bt]) * V_t[bt]).sum(dim=-1)
+                med = model.head(pred)[:, 2]
+            elif bp is not None:
+                per = (bp.ce(pred, Y_t[bt], G_t[bt]) * V_t[bt]).sum(dim=-1)
+                med = bp.expect(pred, G_t[bt])   # coevality on the reported (inference-prior) age
+            else:
+                per = loss_fn(pred.unsqueeze(1), Yz_t[bt])
+                per = (per.sum(dim=-1) * V_t[bt]).sum(dim=-1)
+                med = pred[:, 2]
         sup = per.sum() / V_t[bt].sum().clamp(min=1e-6)
         if eq_form == 'icc':
-            eq = cluster_equality_loss_icc(pred[:, 2], c_t[bt], pm_t[bt],
+            eq = cluster_equality_loss_icc(med, c_t[bt], pm_t[bt],
                                            delta_norm)
         else:
-            eq = cluster_equality_loss(pred[:, 2], c_t[bt], pm_t[bt], delta_norm)
+            eq = cluster_equality_loss(med, c_t[bt], pm_t[bt], delta_norm)
         return sup + cluster_lambda * eq, eq.detach()
 
     best, best_state, bad = float("inf"), None, 0
@@ -1618,7 +1946,7 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
             for s in range(0, n_fit, batch_size):
                 b = fit_idx[order[s:s + batch_size]]
                 opt.zero_grad(set_to_none=True)
-                loss, _ = run_loss(b)
+                loss, _ = run_loss(b, train=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
                 opt.step()
@@ -1639,12 +1967,14 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
         if ep % 5 == 0 or bad >= patience:
             eq_msg = (f"  eq_loss={eq_sum / max(eq_steps, 1):.4f}"
                       if use_cluster else "")
-            print(f"    ep {ep:3d}  val_ml_pinball={vloss:.4f}  best={best:.4f}"
+            print(f"    ep {ep:3d}  val_ml_{'pinball' if flow is None else 'nll'}={vloss:.4f}  best={best:.4f}"
                   f"  bad={bad}{eq_msg}", flush=True)
         if bad >= patience:
             break
     if best_state is not None:
         model.load_state_dict(best_state)
+    if bp is not None:
+        model = BinnedAge(model, bp, binned['group']).to(device)
 
     @torch.no_grad()
     def predict_q(idx):
@@ -1652,9 +1982,10 @@ def train_predict_multilabel(store, module, Y, V, y_primary, tr, cal, te, *,
         out = []
         for s in range(0, len(idx), 4096):
             z, mask, aux = store.batch(idx[s:s + 4096])
+            extra = (torch.as_tensor(idx[s:s + 4096], device=device),) if bp is not None else ()
             with torch.amp.autocast("cuda", enabled=device.type == "cuda",
                                     dtype=torch.bfloat16):
-                out.append(model(z, mask, aux).float().cpu().numpy())
+                out.append(model(z, mask, aux, *extra).float().cpu().numpy())
         q = np.concatenate(out, axis=0) * y_std + y_mean
         return np.sort(q, axis=1)
 

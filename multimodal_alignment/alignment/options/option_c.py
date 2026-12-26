@@ -4,7 +4,6 @@ Option C: VICReg contrastive baseline.
 Standard VICReg (invariance + variance + covariance) on cross-modality
 positive pairs. Residual heads supervised on modality-specific labels.
 
-Spec reference: research_plan §4.2 Option C, prompt 02.
 """
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ from torch import Tensor
 from multimodal_alignment.alignment.module import AlignmentConfig, AlignmentOutput
 from multimodal_alignment.alignment.options.pair_weighting import (
     pair_weights_from_counts)
+from multimodal_alignment.alignment.options.jepa import _build_predictor
 from nn.optim import CQR
 
 
@@ -45,6 +45,30 @@ class OptionCLoss(nn.Module):
         # {frozenset({mod_a, mod_b}): weight} — populated by set_pair_weights().
         # Empty => every pair gets weight 1.0 => plain unweighted VICReg.
         self.pair_weights: dict[frozenset, float] = {}
+        # The smoothness term always reads the token, never the expander.
+        # One expander for all modalities, 2 linear layers of width vicreg_expander_dim.
+        ed = int(getattr(config, "vicreg_expander_dim", 0) or 0)
+        self.expander = nn.Sequential(
+            nn.Linear(config.d_shared, ed), nn.BatchNorm1d(ed), nn.ReLU(),
+            nn.Linear(ed, ed)) if ed > 0 else None
+        self.pair_objective = str(getattr(config, "pair_objective", "vicreg"))
+        if self.pair_objective not in ("vicreg", "jepa"):
+            raise ValueError(f"pair_objective={self.pair_objective!r}")
+        # BYOL predictor (Linear, BatchNorm, GELU, Linear; hidden 2 x d_shared).
+        # jepa_shared_predictor: the same module under every key, so checkpoints and the scorecard keep their layout.
+        # jepa_shared_predictor "target": one module per target modality, shared by its five sources.
+        mk = lambda: _build_predictor(config.d_shared, hidden_mult=float(getattr(config, "jepa_predictor_hidden_mult", 2.0)), norm="batchnorm")
+        sp = getattr(config, "jepa_shared_predictor", False)
+        if sp not in (False, True, "target"):
+            raise ValueError(f"jepa_shared_predictor={sp!r}")
+        one = mk() if sp is True else None
+        per_target = {b: mk() for b in config.modality_dims} if sp == "target" else {}
+        self.predictors = nn.ModuleDict({
+            f"{a}_to_{b}".replace(".", "_"): one or per_target.get(b) or mk()
+            for a in config.modality_dims for b in config.modality_dims
+            if a != b}) if self.pair_objective == "jepa" else None
+        self.jepa_token_invariance = float(getattr(config, "jepa_token_invariance", 0.0) or 0.0)
+        self.jepa_target_standardize = bool(getattr(config, "jepa_target_standardize", False))
 
         # Graph-Laplacian smoothness: pull physical-neighbour stars to
         # neighbouring shared tokens so the manifold cannot crystallise into
@@ -61,7 +85,7 @@ class OptionCLoss(nn.Module):
         if self.smooth_graph not in ("knn_alpha0", "eps_alpha0", "eps_alpha1",
                                      "table_alpha1", "latent_alpha1"):
             raise ValueError(f"smooth_graph={self.smooth_graph!r}")
-        # Label-free smoothness controls (2026-10-08). Same node set, same
+        # Label-free smoothness controls. Same node set, same
         # alpha=1 Dirichlet functional and normalisation as eps_alpha1; only
         # the space the edges are defined in changes:
         #   table_alpha1  : fixed per-star coordinates from a SmoothGraphTable
@@ -73,6 +97,11 @@ class OptionCLoss(nn.Module):
         self.smooth_latent_count = float(
             getattr(config, "smooth_latent_count", 10.0) or 10.0)
         self.graph_table = None
+        # Direct regression of the graph coordinates from the
+        # pooled shared token (the "why a Laplacian, not a head?" control).
+        self.coord_weight = float(getattr(config, "shared_coord_weight", 0.0) or 0.0)
+        if self.coord_weight > 0.0:
+            self.coord_head = nn.Linear(config.d_shared, len(self.smooth_ref_labels))
         if self.vicreg_measure not in ("sample", "uniform"):
             raise ValueError(f"vicreg_measure={self.vicreg_measure!r}")
         if self.smooth_graph.startswith("eps_") and not self.smooth_eps > 0:
@@ -108,11 +137,14 @@ class OptionCLoss(nn.Module):
         # n_quantiles; forward reshapes to [B, n_targets, n_quantiles]. When
         # n_quantiles=1 this is the v11 Linear(d_res, n_targets) unchanged.
         self.residual_probes = nn.ModuleDict()
+        # Heads read the shared token (vanilla arm, d_res=0).
+        self.residual_from_shared = bool(getattr(config, "residual_from_shared", False))
+        d_head = config.d_shared if self.residual_from_shared else config.d_res
         for mod_name, targets in config.modality_specific_targets.items():
             if targets:
                 key = mod_name.replace(".", "_")
                 self.residual_probes[key] = nn.Linear(
-                    config.d_res, len(targets) * self.n_quantiles
+                    d_head, len(targets) * self.n_quantiles
                 )
 
         # Normalize the residual loss per MODALITY rather than per
@@ -432,8 +464,12 @@ class OptionCLoss(nn.Module):
         v12_active: bool = False,
         q: Tensor | None = None,
         graph: dict | None = None,
+        target_shared: dict[str, Tensor] | None = None,
     ) -> dict[str, Tensor]:
         """Compute Option C VICReg loss over all modality pairs.
+
+        ``target_shared`` : {modality: [B, d_shared]} from the EMA copy of the module; only read
+        when ``pair_objective == "jepa"`` (None = the online tokens, detached).
 
         ``graph`` : {block: (c [B,d], q [B], eps)}, optional — the per-star
         label-free graph coordinates (SmoothGraphTable.lookup). Required when
@@ -516,13 +552,39 @@ class OptionCLoss(nn.Module):
                 s_a = alignment_output.shared_tokens[mod_a][valid]
                 s_b = alignment_output.shared_tokens[mod_b][valid]
 
-                w = self.pair_weights.get(frozenset((mod_a, mod_b)), 1.0)
+                # A pair the sampler never counted (astrometry pairs, aux_as_modality) takes the smallest
+                # counted weight, since astrometry is present for 94% of stars and its pairs are the most abundant.
+                w = self.pair_weights.get(frozenset((mod_a, mod_b)),
+                                          min(self.pair_weights.values(), default=1.0))
                 w_rows = None
                 if self.vicreg_measure == "uniform":
                     if q is None:
                         raise ValueError("vicreg_measure='uniform' needs q")
                     w_rows = (1.0 / q[valid].float()).clamp(max=20.0)
-                pair_loss = self._vicreg_loss(s_a, s_b, w=w_rows)
+                if self.expander is not None:
+                    pair_loss = self._vicreg_loss(
+                        self.expander(s_a), self.expander(s_b), w=w_rows)
+                else:
+                    pair_loss = self._vicreg_loss(s_a, s_b, w=w_rows)
+                if self.predictors is not None:
+                    # Prediction replaces equality; variance/covariance keep their weights.
+                    tgt = target_shared or alignment_output.shared_tokens
+                    def pred(s, x, y):
+                        t = tgt[y].detach().float()
+                        if self.jepa_target_standardize:
+                            ty = t[alignment_output.modality_mask[y]]
+                            t = (t - ty.mean(0)) / (ty.std(0) + 1e-4)
+                        k = f"{x}_to_{y}".replace(".", "_")
+                        return torch.nn.functional.mse_loss(self.predictors[k](s).float(), t[valid])
+                    pair_loss["invariance"] = (
+                        pred(s_a, mod_a, mod_b) + pred(s_b, mod_b, mod_a)) / 2
+                    if self.jepa_token_invariance > 0:  # direct agreement of the two tokens (12g repair)
+                        pair_loss["invariance"] = pair_loss["invariance"] + self.jepa_token_invariance * (
+                            torch.nn.functional.mse_loss(s_a.float(), s_b.float()))
+                    pair_loss["vicreg"] = (
+                        self.inv_weight * pair_loss["invariance"]
+                        + self.var_weight * pair_loss["variance"]
+                        + self.cov_weight * pair_loss["covariance"])
                 vicreg_total = vicreg_total + w * pair_loss["vicreg"]
                 vicreg_inv = vicreg_inv + w * pair_loss["invariance"]
                 vicreg_var = vicreg_var + w * pair_loss["variance"]
@@ -574,7 +636,8 @@ class OptionCLoss(nn.Module):
                     continue
                 if key not in self.residual_probes:
                     continue
-                r = alignment_output.residual_tokens[mod_name]
+                r = (alignment_output.shared_tokens if self.residual_from_shared
+                     else alignment_output.residual_tokens)[mod_name]
                 m = alignment_output.modality_mask[mod_name]
                 targets_list = self.config.modality_specific_targets[mod_name]
                 pred_flat = self.residual_probes[key](r)  # [B, n_t * n_q]
@@ -692,8 +755,9 @@ class OptionCLoss(nn.Module):
         # space, making a coherent manifold the preferred minimum so training
         # to convergence no longer fragments.
         smoothness = torch.tensor(0.0, device=device)
+        coord_loss = torch.tensor(0.0, device=device)
         smooth_diag: dict[str, Tensor] = {}
-        if (self.smooth_weight > 0.0
+        if ((self.smooth_weight > 0.0 or self.coord_weight > 0.0)
                 and catalog is not None and catalog_labels is not None):
             # Pool per-modality shared tokens into one token per star. The
             # invariance term already drives matched modalities together, so
@@ -706,6 +770,17 @@ class OptionCLoss(nn.Module):
                 cnt = cnt + m
             z_star = z_sum / cnt.clamp_min(1.0)              # [B, d_shared]
 
+        if (self.coord_weight > 0.0
+                and catalog is not None and catalog_labels is not None):
+            # Same node set as the Laplacian (finite coordinates, >=1 modality).
+            ref = catalog[:, [catalog_labels.index(c) for c in self.smooth_ref_labels]]
+            ok = torch.isfinite(ref).all(dim=1) & (cnt.squeeze(1) > 0)
+            if int(ok.sum()) > 0:
+                coord_loss = torch.nn.functional.mse_loss(
+                    self.coord_head(z_star[ok]).float(), ref[ok].float())
+
+        if (self.smooth_weight > 0.0
+                and catalog is not None and catalog_labels is not None):
             ref_idx = [catalog_labels.index(c) for c in self.smooth_ref_labels
                        if c in catalog_labels]
             if ref_idx:
@@ -738,7 +813,8 @@ class OptionCLoss(nn.Module):
         out = {
             "total": (vicreg_total + residual_loss
                       + self.cross_stream_weight * cross_stream
-                      + self.smooth_weight * smoothness),
+                      + self.smooth_weight * smoothness
+                      + self.coord_weight * coord_loss),
             "vicreg": vicreg_total,
             "vicreg_inv": vicreg_inv,
             "vicreg_var": vicreg_var,
@@ -747,6 +823,8 @@ class OptionCLoss(nn.Module):
             "vicreg_smoothness": smoothness,
             "residual": residual_loss,
         }
+        if self.coord_weight > 0.0:
+            out["shared_coord"] = coord_loss
         if self.smooth_graph != "knn_alpha0":
             # eps-graph diagnostics: always present in eps_* modes so the CSV
             # schema is fixed for the run (zeros when the term was skipped).

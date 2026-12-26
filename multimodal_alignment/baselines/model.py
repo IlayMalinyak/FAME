@@ -120,7 +120,7 @@ class SupervisedMultimodalModel(nn.Module):
         # collate emits None for any modality absent across the whole batch, so a
         # batch in which every star failed to load every modality has all-None
         # `modalities` -- and `next(t for t in modalities.values() ...)` then
-        # raised StopIteration and killed the run (job 152741). The masks are
+        # raised StopIteration and killed the run. The masks are
         # always full-length, so this cannot fail. Such a batch now produces
         # all-zero embeddings with all-zero presence bits, which is exactly what
         # "nothing was observed for these stars" should look like to the head.

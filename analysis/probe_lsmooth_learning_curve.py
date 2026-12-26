@@ -29,8 +29,7 @@ encoder on every single point of the sweep, and `delta_seed` is reported beside
 the [Fe/H] gap looked like a headline result (+0.224 on the 64-d shared token)
 until the seed twin landed at 0.2756 -- next to the ABLATION, not the control --
 revealing 83% of it as init drift. Never quote a delta from this script without
-its `ratio` column. See docs/lsmooth_ablation_diagnostics.md and the
-[[alignment_seed_spread]] note.
+its `ratio` column.
 
 WHAT IS HELD FIXED
 ------------------
@@ -70,10 +69,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from util.paths import FAME_OUT
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "multimodal_alignment" / "evaluation" / "fine_tune"))
 
-LOGS = REPO / "multimodal_alignment" / "logs"
+LOGS = Path(FAME_OUT) / "multimodal_alignment" / "logs"
 STEM = "align_perceiver_min1_recon1pass_cov1_galahabund_keplernewprot_pat60"
 ENCODERS = {
     "control": f"{STEM}_s1",            # L_smooth = 1.0, seed 1
@@ -194,7 +195,6 @@ VIEWS = {
 # panels were blank by construction, not by choice. Their union covers just 66%
 # of the probe stars and they were built on different star universes, so
 # stitching them would mix provenance across panels of the SAME figure.
-# [[apples_to_apples_baselines]]
 #
 # Verified equivalent on shared stars: max|diff| = 1.95e-3 (2^-9) and 2.44e-4
 # (2^-12) against the old caches -- float16 ULPs. The task caches store float16,
@@ -207,8 +207,8 @@ RAW_CACHE_DEFAULT = "probe_raw_tokens.npz"
 # every alignment run. Reading it from ENCODERS["control"] was fine while
 # control was always the adopted run, but --control-run repoints that at an
 # arm which has no *_raw_tokens.npz -- so the floor was silently dropped from
-# every target and the ladder figure lost its "pre-alignment z_i" curve
-# (job 228503). Pin it to the adopted run, which is where the caches live.
+# every target and the ladder figure lost its "pre-alignment z_i" curve.
+# Pin it to the adopted run, which is where the caches live.
 ZI_CACHE_RUN = f"{STEM}_s1"
 CATALOG6 = ["teff", "logg", "feh", "plx", "RUWE", "kmag_abs"]
 PCA_DIM = 256
@@ -257,9 +257,8 @@ SUP_FEATURES = {
     for t in ("age", "activity", "vsini")
 }
 # ⚠️ NOT `supervised_features_probeset.npz`. That name exists under activity/ and
-# is a LANDMINE: it was extracted 2026-08-01 15:14 from the job-152742 checkpoint,
-# which trained on all-zero inputs (no has_* columns -> every modality marked
-# absent). The `_probe` files come from the jobs 153405/6/7 checkpoints, one model
+# comes from a checkpoint that trained on all-zero inputs (no has_* columns -> every
+# modality marked absent). The `_probe` files come from one model
 # per label, each verified `exclude_star_ids: dropped 0`.
 # teff/logg/feh deliberately absent: they are catalog parameters, not downstream
 # tasks, and no supervised model was trained for them.
@@ -290,8 +289,8 @@ def ridge_loocv(Xtr: np.ndarray, ytr: np.ndarray, Xte: np.ndarray,
     yc = ytr - ym
 
     # LAPACK's default divide-and-conquer driver (gesdd) does not always
-    # converge on the wide, near-collinear full_latent1536 design -- it killed
-    # the activity cell of job 227081_3 at n=1000 with 'SVD did not converge'.
+    # converge on the wide, near-collinear full_latent1536 design ('SVD did not
+    # converge' on the activity cell at n=1000).
     # gesvd is the slower QR-based driver and is robust where gesdd is not; it
     # returns the same decomposition, so nothing downstream changes.
     try:
@@ -517,13 +516,15 @@ def build_baselines(feat, target, sids_ok, pool, seed):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(REPO / "multimodal_alignment" / "logs"
+    ap.add_argument("--out", default=str(Path(FAME_OUT) / "multimodal_alignment" / "logs"
                                          / f"{STEM}_s1" / "lsmooth_probe"))
     ap.add_argument("--targets", default="age,activity,vsini,binarity,logprot")
     ap.add_argument("--repeats", type=int, default=N_REPEATS)
     ap.add_argument("--quick", action="store_true",
                     help="tiny grid for a smoke test")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--no-view-cap", action="store_true",
+                    help="run every view to the largest n the labels allow (drops the VIEW_MAX_N cost cap)")
     ap.add_argument("--dump-test-ids", default=None,
                     help="write {target: [gaia_source_id]} of the held-out test "
                          "fold to this JSON and exit. Feed it to the supervised "
@@ -598,6 +599,8 @@ def main():
 
     want = [t.strip() for t in args.targets.split(",") if t.strip()]
     n_grid = [200, 2000, 20000] if args.quick else N_GRID
+    if args.no_view_cap:
+        VIEW_MAX_N.clear()
     repeats = 3 if args.quick else args.repeats
 
     out_dir = Path(args.out)

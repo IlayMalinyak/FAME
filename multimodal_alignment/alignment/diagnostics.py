@@ -6,8 +6,6 @@ signal/nuisance components via piecewise-linear elbow detection on a CV-Ridge
 R² oracle, and selects the Option-B CP direction (source modality with higher
 Δ_CP).
 
-Spec reference: research_plan §4.3 (Algorithm 1) +
-``/home/ilay.kamai/work/multimodal-ML/src/logs/PARAMETER_ESTIMATION.md``.
 """
 from __future__ import annotations
 

@@ -5,9 +5,6 @@ Mirrors the direct-spectral path of MultiDESA's
 Δ_CP from the SVD of the regression matrix A = Σ_yx · Σ_xx^{-1/2}, classifying
 signal/nuisance components via piecewise-linear elbow detection on a
 cross-validated R² oracle.
-
-Spec reference: ``/home/ilay.kamai/work/multimodal-ML/src/logs/PARAMETER_ESTIMATION.md``
-sections 1.4 (direct-spectral), 3.4 (CCA), 3.5 (elbow), 3.7 (CP-direct).
 """
 
 from __future__ import annotations

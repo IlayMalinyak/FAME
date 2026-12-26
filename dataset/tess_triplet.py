@@ -48,8 +48,7 @@ SELECTIVE_QUALITY_MASK = (
 def _resolve_cache_dir(cache_dir: str) -> str:
     """Return a transform-cache dir that actually exists.
 
-    Order: $TESS_TRANSFORM_CACHE, then cache_dir, then the cycle1<->cycle2 twin
-    (AIRCC-only, harmless elsewhere). A missing cache is NOT an error
+    Order: $TESS_TRANSFORM_CACHE, then cache_dir. A missing cache is NOT an error
     downstream - the dataset silently falls back to on-the-fly transforms,
     ~10x slower for no visible reason - so say so loudly.
     """
@@ -66,15 +65,6 @@ def _resolve_cache_dir(cache_dir: str) -> str:
     if os.path.exists(os.path.join(cache_dir, marker)):
         return cache_dir
 
-    for a, b in (('cycle1_iit_perets_prj', 'cycle2_iit_perets_prj'),
-                 ('cycle2_iit_perets_prj', 'cycle1_iit_perets_prj')):
-        if a in cache_dir:
-            alt = cache_dir.replace(a, b)
-            if os.path.exists(os.path.join(alt, marker)):
-                print(f"[cache] '{cache_dir}' not mounted; using the twin path "
-                      f"'{alt}' (same storage)", flush=True)
-                return alt
-
     print(f"[cache] !! NO PRECOMPUTED CACHE at '{cache_dir}' (no {marker}). "
           f"Falling back to ON-THE-FLY transforms, ~10x slower. "
           f"Set TESS_TRANSFORM_CACHE to the cache root to fix this.", flush=True)
@@ -83,6 +73,8 @@ def _resolve_cache_dir(cache_dir: str) -> str:
 
 
 class TessTripletDataset(Dataset):
+    # first key present wins; QLP files carry raw 'sap_flux' and detrended 'kspsap_flux'
+    FLUX_KEYS = ('sap_flux', 'kspsap_flux', 'flux')
     """
     Triplet dataset for CausalFM-style causal disentanglement on TESS data.
 
@@ -122,6 +114,7 @@ class TessTripletDataset(Dataset):
         noise_pairs: bool = False,
         smooth_ref_spec: Optional[List[dict]] = None,
         contaminant_aug=None,
+        random_instrument_pair: bool = False,
     ):
         """
         Args:
@@ -163,6 +156,10 @@ class TessTripletDataset(Dataset):
         # list of {col, log10, center, scale} fitted on the TRAIN split by
         # src/tess_causal._build_smooth_ref_spec, or None = key absent.
         self.smooth_ref_spec = smooth_ref_spec
+        # Ablation: the negative (= instrument-branch partner of the anchor)
+        # is a random other star in a DIFFERENT sector, so that pair shares no
+        # systematics. False = same-sector negative (every paper run).
+        self.random_instrument_pair = random_instrument_pair
 
         np.random.seed(seed)
         random.seed(seed)
@@ -170,7 +167,7 @@ class TessTripletDataset(Dataset):
         # ── Sigma-clip & resample (applied before user transforms) ──
         # Defaults (sigma_lower=10, max_iters=3) match causalFM/causal_tess.py:66 —
         # keep the dimming side wide so rotation modulation is preserved for
-        # ACF/FFT. Config-overridable: run 5304 (tess_causal_faithful_3labels_full)
+        # ACF/FFT. Config-overridable: tess_causal_faithful_3labels_full
         # trained with (sigma_lower=3, max_iters=5); resuming it needs those.
         self.sigma_clipper = SigmaClip(sigma_upper=sigma_upper,
                                        sigma_lower=sigma_lower,
@@ -183,23 +180,8 @@ class TessTripletDataset(Dataset):
         )
 
         # ── Filter for stars with >= 2 sectors ──
-        # Path-root remap: some index frames (e.g. cache/inference/v2_test_50k.pkl)
-        # store the login-node spelling /home/users/ilay.kamai/... while the frozen
-        # precompute cache keys use /home/ilay.kamai/... . Without this every
-        # (path, idx) misses the cache AND the on-the-fly _get_flux fallback fails
-        # open on the deleted raw HDF5 → np.zeros input → silent model collapse.
-        # Mirrors _fix() in analysis/extract_sector_multiview_z.py. No-op for frames
-        # already written with the /home/ilay.kamai/ root (e.g. tess_df_cached.pkl).
-        def _remap(p):
-            if isinstance(p, str) and p.startswith('/home/users/ilay.kamai/'):
-                return '/home/ilay.kamai/' + p[len('/home/users/ilay.kamai/'):]
-            return p
-
         def _parse(x):
             entries = json.loads(x) if isinstance(x, str) else x
-            for e in entries:
-                if isinstance(e, dict) and 'path' in e:
-                    e['path'] = _remap(e['path'])
             return entries
 
         # The two-view objective (triplet/pair) needs a DISTINCT second sector,
@@ -238,7 +220,7 @@ class TessTripletDataset(Dataset):
                 n_valid = 0
             print(f"  Label '{lbl}' (col={col}): {n_valid} / {len(self.stars)} valid")
 
-        # ── NoiseJEPA nuisance-pair sampler (docs/noisejepa_arm.md) ──
+        # ── NoiseJEPA nuisance-pair sampler ──
         # Partner = DIFFERENT star, SAME sector as the anchor, healpix-pixel
         # separation > 24 deg under BOTH ring and nested orderings (QLP's
         # ordering convention is ambiguous — same double test as
@@ -321,7 +303,7 @@ class TessTripletDataset(Dataset):
 
         # ── Optional witness-template store (scripts/build_witness_templates.py) ──
         # Per-(sector, healpix) common-mode templates for the instrument branch
-        # (docs/tess_witness_instrument_step0.md). Emitted as 'anchor_witness' /
+        # Emitted as 'anchor_witness' /
         # 'negative_witness' [C, seq_len] tensors; a missing template falls back
         # to zeros, so coverage is checked LOUDLY here (a silent all-zeros witness
         # would train a no-op — same failure family as the silent-zeros cache bug).
@@ -510,7 +492,7 @@ class TessTripletDataset(Dataset):
         try:
             with h5py.File(path, 'r') as f:
                 time_arr = np.asarray(f['time'][row_idx], dtype=np.float64)
-                for key in ('sap_flux', 'kspsap_flux', 'flux'):
+                for key in self.FLUX_KEYS:
                     if key in f:
                         flux_arr = np.asarray(f[key][row_idx], dtype=np.float32)
                         break
@@ -671,7 +653,15 @@ class TessTripletDataset(Dataset):
 
         # Negative: different star, same sector
         neg_info = None
-        if self.mode == 'triplet':
+        if self.mode == 'triplet' and self.random_instrument_pair:
+            neg_idx = np.random.randint(len(self.stars))
+            while neg_idx == idx and len(self.stars) > 1:
+                neg_idx = np.random.randint(len(self.stars))
+            neg_paths = self.stars.iloc[neg_idx]['parsed_paths']
+            off = [p for p in neg_paths if p.get('sector') != anchor_sector]
+            # shortcut: a star observed only in the anchor sector keeps it (rare in TESS, never in Kepler-quarter)
+            neg_info = (off or neg_paths)[np.random.randint(len(off or neg_paths))]
+        elif self.mode == 'triplet':
             candidates = [c for c in self.sector_lookup.get(anchor_sector, []) if c != idx]
             if not candidates:
                 neg_idx = np.random.randint(len(self.stars))
@@ -789,28 +779,31 @@ class TessTripletDataset(Dataset):
         # remove the level-invariance constraint.
         if self.noise_aug is not None:
             mag = float(row.get(self.mag_col, float('nan')))
-            if np.isfinite(mag):
-                rng = np.random.default_rng(
-                    np.random.randint(0, 2 ** 31 - 1))
-                def _deg(v):
-                    return torch.from_numpy(
-                        self.noise_aug(v[CH_MC].numpy(), mag, rng)).float()
-                if self.aug_variant == 'companion':
-                    # ablation: anchor + negatives stay clean by construction
-                    result['anchor_phys'] = result['anchor']
-                    if 'positive' in result:
-                        result['positive_phys'] = _deg(result['positive'])
-                elif self.aug_variant == 'both_branch':
-                    # asymmetry control: input-level, so BOTH branches see it
-                    result['anchor'] = _deg(result['anchor'])
-                    if 'positive' in result:
-                        result['positive'] = _deg(result['positive'])
-                    if 'negative' in result:
-                        result['negative'] = _deg(result['negative'])
-                else:                                  # 'v1' (primary)
-                    result['anchor_phys'] = _deg(result['anchor'])
-                    if 'positive' in result:
-                        result['positive_phys'] = _deg(result['positive'])
+            rng = np.random.default_rng(
+                np.random.randint(0, 2 ** 31 - 1))
+            def _deg(v):
+                # no magnitude -> clean copy, so every sample carries the
+                # same keys (Kepler-quarter: 2.7% lack KEPMAG; collate fails)
+                if not np.isfinite(mag):
+                    return v
+                return torch.from_numpy(
+                    self.noise_aug(v[CH_MC].numpy(), mag, rng)).float()
+            if self.aug_variant == 'companion':
+                # ablation: anchor + negatives stay clean by construction
+                result['anchor_phys'] = result['anchor']
+                if 'positive' in result:
+                    result['positive_phys'] = _deg(result['positive'])
+            elif self.aug_variant == 'both_branch':
+                # asymmetry control: input-level, so BOTH branches see it
+                result['anchor'] = _deg(result['anchor'])
+                if 'positive' in result:
+                    result['positive'] = _deg(result['positive'])
+                if 'negative' in result:
+                    result['negative'] = _deg(result['negative'])
+            else:                                  # 'v1' (primary)
+                result['anchor_phys'] = _deg(result['anchor'])
+                if 'positive' in result:
+                    result['positive_phys'] = _deg(result['positive'])
 
         return result
 

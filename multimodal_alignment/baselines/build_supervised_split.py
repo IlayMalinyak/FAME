@@ -35,11 +35,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from util.paths import FAME_DATA
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "multimodal_alignment" / "evaluation" / "fine_tune"))
 
-MASTER_RAW = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+MASTER_RAW = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 
 # label -> (loader name in datasets.py, column name written to the parquet)
 LABELS = {
@@ -53,9 +54,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", required=True, choices=sorted(LABELS))
     ap.add_argument("--master-raw", default=MASTER_RAW)
-    ap.add_argument("--exclude-features", required=True,
+    ap.add_argument("--test-ids-csv", default="",
+                    help="sky split only: keep as test only the gaia_source_id of this CSV (the FAME arm's "
+                         "predictions), so both are scored on the same stars")
+    ap.add_argument("--exclude-features", default="",
                     help="features_test.npz whose star_ids are the PROBE set; "
                          "every one of them is removed from every fold")
+    ap.add_argument("--match-tokens", default="",
+                    help="<run>/<label>_raw_tokens.npz of the FAME withheld arms: write their exact train/cal/test "
+                         "folds (runner._split_clean_with_cal, cal 0.15, seed 42) instead of drawing --n-train")
     ap.add_argument("--out", required=True)
     ap.add_argument("--n-train", type=int, default=100_000)
     ap.add_argument("--cal-frac", type=float, default=0.15)
@@ -70,6 +77,22 @@ def main():
     loader_name, col = LABELS[args.label]
     loader = getattr(D, loader_name)
 
+    if args.match_tokens:
+        import runner as R
+        ids = np.load(args.match_tokens, allow_pickle=True)["star_ids"].astype(np.int64)
+        y = np.asarray(loader(ids)["y"], dtype=float)
+        tr, cal, te = R._split_clean_with_cal(np.flatnonzero(np.isfinite(y)), ids, set(), 0.15, 42)
+        fold = np.full(len(ids), "", dtype=object)
+        fold[tr], fold[cal], fold[te] = "train", "cal", "test"
+        sel = fold != ""
+        df = pd.DataFrame({"gaia_source_id": ids[sel], col: y[sel].astype(np.float32), "fold_full": fold[sel]})
+        if args.test_ids_csv:   # the stars the FAME arms were scored on must be this test fold, star for star
+            assert set(pd.read_csv(args.test_ids_csv, usecols=["gaia_source_id"]).gaia_source_id) == set(df.gaia_source_id[df.fold_full == "test"])
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(args.out, index=False)
+        print(f"[match] FAME folds from {args.match_tokens}\n{df.fold_full.value_counts().to_string()}\nwrote {args.out}")
+        return
+
     mm = pd.read_parquet(args.master_raw, columns=["gaia_source_id"])
     ids = np.unique(mm["gaia_source_id"].to_numpy().astype(np.int64))
     print(f"[1/4] master unique stars: {len(ids):,}")
@@ -79,6 +102,30 @@ def main():
     print(f"[2/4] {args.label} labelled ∩ master: {int(ok.sum()):,}")
     ids, y = ids[ok], y[ok]
 
+    sys.path.insert(0, str(REPO))
+    from util import sky_split
+    side = sky_split.table_sides(ids, "align")
+    if side is not None:   # $FAME_SKY_SPLIT: train + cal from sky train/val, test = every labelled sky-test star
+        te_ok = side == "test"
+        if args.test_ids_csv:
+            te_ok &= np.isin(ids, pd.read_csv(args.test_ids_csv, usecols=["gaia_source_id"]).gaia_source_id.to_numpy())
+        pool = np.flatnonzero(np.isin(side, ["train", "val"]))
+        n_cal = int(args.cal_frac * args.n_train)
+        if len(pool) < args.n_train + n_cal:
+            raise SystemExit(f"[fatal] only {len(pool):,} labelled sky train/val stars, need {args.n_train + n_cal:,}")
+        pool = pool[np.random.RandomState(args.seed).permutation(len(pool))]
+        fold = np.full(len(ids), "", dtype=object)
+        fold[pool[:args.n_train]], fold[pool[args.n_train:args.n_train + n_cal]], fold[te_ok] = "train", "cal", "test"
+        sel = fold != ""
+        assert set(side[fold == "test"]) <= {"test"} and set(side[np.isin(fold, ["train", "cal"])]) <= {"train", "val"}
+        df = pd.DataFrame({"gaia_source_id": ids[sel], col: y[sel].astype(np.float32), "fold_full": fold[sel]})
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(args.out, index=False)
+        print(f"[3/4] sky split: pool {len(pool):,} labelled train/val stars, {int(te_ok.sum()):,} test")
+        print(f"[4/4] wrote {args.out}\n{df.fold_full.value_counts().to_string()}")
+        return
+    if not args.exclude_features:
+        raise SystemExit("[fatal] --exclude-features is required without $FAME_SKY_SPLIT")
     probe = np.load(args.exclude_features, allow_pickle=True)["star_ids"]
     probe = set(np.asarray(probe, dtype=np.int64).tolist())
     keep = np.array([int(s) not in probe for s in ids])

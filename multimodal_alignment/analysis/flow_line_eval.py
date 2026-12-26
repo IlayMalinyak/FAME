@@ -14,7 +14,7 @@ Method (NEVER goes through our encoder -- that would test self-consistency, not 
     (Mg = alpha, definitely resolved and read; Fe = metallicity), correlate the GENERATED EW
     against the star's TRUE survey abundances.
 
-The prediction (from the direct-encoder AGOP result, 2026-07-10): the generated n-capture line
+The prediction (from the direct-encoder AGOP result): the generated n-capture line
 tracks true [alpha/M] and [Fe/H], NOT true [X/Fe]. Operationally:
   partial_corr(EW_gen, [X/Fe] | Fe/H, alpha/M, teff, logg) ~ 0  for the n-capture elements,
   but strongly POSITIVE for Mg (proving the EW method can see a genuinely-read line).
@@ -33,29 +33,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from util.paths import FAME_DATA
 
 ROOT = Path(__file__).resolve().parent.parent
 FLOW = Path(os.environ.get("FLOW_RUN_DIR", ROOT / "logs" / "align_astro_perceiver_total"))
-ALLSTAR = Path("/home/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv")
-GALAH_FITS = Path("/home/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits")
+ALLSTAR = Path(FAME_DATA, "apogee/allStar-dr17-synspec_rev1.csv")
+GALAH_FITS = Path(FAME_DATA, "galah/data/galah_dr4_allstar_240705.fits")
 
-
-def _moved(p: Path) -> Path:
-    """Rewrite the dead /home/users prefix the 2026-08 migration left behind.
-
-    $HOME now lives under /shared; same files, only the prefix changed. Falls
-    back to the original path when the rewrite does not exist either, so the
-    error a caller sees still names the path it asked for.
-    [[home-path-moved-to-shared]]
-    """
-    if p.exists():
-        return p
-    q = Path(str(p).replace("/home/users/ilay.kamai",
-                            "/shared/cycle2_iit_perets_prj/users/ilay.kamai", 1))
-    return q if q.exists() else p
-
-
-ALLSTAR, GALAH_FITS = _moved(ALLSTAR), _moved(GALAH_FITS)
 
 # Diagnostic lines (vacuum Å for apogee H-band, air Å for galah optical -- matched to how each
 # survey's flux is delivered). Grouped by element; a group's EW is the mean over its lines.
@@ -255,7 +239,7 @@ def main():
     print(f"  METHOD GATE (Mg->[Fe/H] | teff,logg): true partial={mg_t:.2f}, generated "
           f"partial={mg_g:.2f} -> "
           f"{'generated spectrum reads a real metal line, so a null on n-capture is meaningful' if method_ok else 'EW method NOT validated on the generated spectrum — tests inconclusive'}")
-    # ⚠️ 2026-07-12: a partial correlation referenced against ZERO is NOT a result. `partial_corr`
+    # ⚠️ A partial correlation referenced against ZERO is NOT a result. `partial_corr`
     # removes teff/logg/feh/alpha only LINEARLY, so a flow conditioned on nothing but those four
     # (--cond-mode params) still scores Ba II 0.270 while knowing ZERO barium, purely by emitting a
     # NONLINEAR function of them. The only honest contrast is NESTED: partial(this arm) minus

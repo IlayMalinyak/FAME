@@ -1,0 +1,82 @@
+# Encoder-cache config (cluster/encode_caches.sbatch): configs/encoders/galah_leakfree.yaml with the leak-free checkpoint, mode inference. Label-free twin, only the checkpoint path differs from galah_leakfree_inference.yaml.
+Data:
+  log_dir: ${FAME_OUT}/logs/galah_leakfree
+  exp_name: galah_leakfree
+  model_name: SpectralViT
+  dataset: SpectraDataset
+  data_dir: ${FAME_DATA}/galah/data/hdf5
+  spectra_dir: ''
+  batch_size: 128
+  num_epochs: 1000
+  max_len: 14420
+  seq_len: 14420
+  continuum_norm: true
+  prediction_labels:
+  - TEFF
+  - LOGG
+  - FEH
+  - VSINI
+  - MG_FE
+  - SI_FE
+  - CA_FE
+  - TI_FE
+  - NA_FE
+  - AL_FE
+  - MN_FE
+  - NI_FE
+  - CR_FE
+  - BA_FE
+  - Y_FE
+  use_meta: false
+  isotropy_max_iter: 10
+  meta_labels: []
+  target_norm: none
+  load_checkpoint: true
+  masked_transform: false
+  ssl_weight: 0.5
+  postprocess_dir: ${FAME_OUT}/logs/galah_leakfree/
+  approach: unimodal
+  only_main_seq: false
+  mode: inference
+  smoke_test: false
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree_nolabel/galah/galah_leakfree_nolabel_SpectralViT.pth
+SpectralViT:
+  in_channels: 1
+  seq_len: 14420
+  patch_size: 32
+  num_layers: 12
+  activation: silu
+  output_dim: 15
+  num_quantiles: 5
+  dropout_p: 0.2
+  load_checkpoint: true
+  checkpoint_path: ${FAME_DATA}/leakfree_encoders/results/leakfree_nolabel/galah/galah_leakfree_nolabel_SpectralViT.pth
+  mlp_ratio: 4
+  qkv_bias: true
+Conformer:
+  encoder:
+  - mhsa_pro
+  - conv
+  - ffn
+  timeshift: false
+  num_layers: 16
+  encoder_dim: 1024
+  num_heads: 8
+  kernel_size: 3
+  dropout_p: 0.2
+  norm: postnorm
+  deepnorm: true
+Optimization:
+  max_lr: 2e-5
+  weight_decay: 1e-6
+  warmup_pct: 0.15
+  steps_per_epoch: 3500
+  momentum: 0.95
+  nesterov: true
+  optimizer: adamw
+  quantiles:
+  - 0.1
+  - 0.25
+  - 0.5
+  - 0.75
+  - 0.9

@@ -27,7 +27,7 @@ import yaml
 # ---------------------------------------------------------------------------
 # Add MultiDESA to sys.path so we can import its modules
 # ---------------------------------------------------------------------------
-MULTIDESA_ROOT = str(Path(__file__).resolve().parents[3])  # repo root (FAME release)
+MULTIDESA_ROOT = str(Path(__file__).resolve().parents[3])  # repo root
 sys.path.insert(0, MULTIDESA_ROOT)
 
 from collections import OrderedDict
@@ -68,6 +68,7 @@ _multidesa_get_dfs = _tess_mod.get_dfs
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from src.data.encoder_cache import EncoderCache
 from src.data.master_crossmatch import PHYSICAL_IDS
+from util.paths import FAME_DATA, load_yaml
 
 # ---------------------------------------------------------------------------
 # Config paths
@@ -77,14 +78,14 @@ CONFIGS = {
     "lamost": os.path.join(MULTIDESA_ROOT, "configs/lamost.yaml"),
     "apogee": os.path.join(MULTIDESA_ROOT, "configs/apogee.yaml"),
     "galah": os.path.join(MULTIDESA_ROOT, "configs/galah.yaml"),
-    # 2026-07-20: abundance-supervised retrains of the two spectra encoders.
+    # Abundance-supervised retrains of the two spectra encoders.
     # Same SpectralViT architecture, wider head (12 / 15 labels). Separate
     # modality names so they get their own cache slot and never collide with
     # the 3/4-label caches above.
     "apogee_abund": os.path.join(MULTIDESA_ROOT, "configs/apogee_abund_inference.yaml"),
     "galah_abund": os.path.join(MULTIDESA_ROOT, "configs/galah_abund_inference.yaml"),
     "gaia": os.path.join(MULTIDESA_ROOT, "configs/gaia.yaml"),
-    # TESS: 2026-05-04 swap — prot-only variant of CausalDualFormerV2
+    # TESS: prot-only variant of CausalDualFormerV2
     # (single Prot prediction label, trained on periodicity-only stars).
     # Replaces the prior `tess_causal_v2.yaml` (3-label) default. The
     # `--tess-config` / `--tess-checkpoint` CLI flags on `verify_tess` and
@@ -92,7 +93,7 @@ CONFIGS = {
     "tess": os.path.join(MULTIDESA_ROOT, "configs/tess_causal_v2_prot.yaml"),
 }
 
-# TESS best checkpoint (current swap, 2026-05-04). Pulled from the
+# TESS best checkpoint. Pulled from the
 # `tess_causal_v2_prot/2026-05-01-08-41` training run; the `.pth` file
 # (no `_last` suffix) is the val-best snapshot. The `_last.pth` is the
 # 4h periodic checkpoint with full optimizer state and is not used here.
@@ -121,29 +122,7 @@ def _load_config(modality: str, override_path: str | None = None) -> dict:
     YAML.
     """
     path = override_path if override_path else CONFIGS[modality]
-    with open(path) as f:
-        cfg = yaml.safe_load(f)
-    # Some MultiDESA configs were authored with `/home/ilay.kamai/...`, but on
-    # this host the home tree lives under `/home/users/ilay.kamai/...`. Rewrite
-    # any stale absolute paths so checkpoint/data resolution works.
-    _rewrite_paths_in_place(cfg)
-    return cfg
-
-
-def _rewrite_paths_in_place(obj):
-    """Rewrite legacy `/home/ilay.kamai/` prefixes to `/home/users/ilay.kamai/`."""
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(v, str) and v.startswith("/home/ilay.kamai/"):
-                obj[k] = v.replace("/home/ilay.kamai/", "/home/users/ilay.kamai/", 1)
-            else:
-                _rewrite_paths_in_place(v)
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            if isinstance(v, str) and v.startswith("/home/ilay.kamai/"):
-                obj[i] = v.replace("/home/ilay.kamai/", "/home/users/ilay.kamai/", 1)
-            else:
-                _rewrite_paths_in_place(v)
+    return load_yaml(path)
 
 
 def _build_kepler_encoder(cfg: dict, device: torch.device):
@@ -526,22 +505,17 @@ def _make_spectra_loader(
         # SpectraDataset resolves spectra as
         #   <data_dir>.parent/hdf5_data/healpix_<i>.h5
         # so data_dir is a sentinel whose PARENT is what matters; the configured
-        # .../apogee/data does not exist by design. The legacy
-        # /rg/perets_prj/... fallback does not exist on AIRCC at all, and
-        # falling back to it would read no spectra and emit zero features.
+        # .../apogee/data does not exist by design; a fallback would read no
+        # spectra and emit zero features.
         data_dir = data_args.data_dir
     elif modality == "apogee":
         data_dir = data_args.data_dir
-        if not os.path.exists(data_dir):
-            data_dir = "/rg/perets_prj/ilay.kamai/apogee/data"
     elif modality in ("galah", "galah_abund"):
         data_dir = data_args.data_dir
         if not data_dir.endswith("hdf5"):
             data_dir = os.path.join(data_dir, "hdf5")
     elif modality == "gaia":
         data_dir = data_args.data_dir
-        if not os.path.exists(data_dir):
-            data_dir = "/home/users/ilay.kamai/work/gaia/hdf5_consolidated"
 
     dataset = SpectraDataset(
         data_dir, transforms=transforms, df=df,
@@ -1016,7 +990,7 @@ MODALITY_CONFIG = {
     },
     "tess": {
         "id_col": "TIC",
-        # 2026-05-04: tracks the swap to `tess_causal_v2_prot.yaml` (single
+        # Tracks the swap to `tess_causal_v2_prot.yaml` (single
         # Prot prediction label). Was `["Prot", "logg", "Tmag_abs"]` for the
         # earlier 3-label `tess_causal_v2.yaml` config.
         "labels": ["Prot"],
@@ -1231,7 +1205,7 @@ def encode_modality(
 
 def _load_full_lamost_catalog() -> pd.DataFrame:
     """Load the full LAMOST catalog (5M+ rows), same as MultiDESA's get_dfs()."""
-    catalog_path = "/home/users/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet"
+    catalog_path = f"{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet"
     df = pd.read_parquet(catalog_path)
 
     # Basic SNR filtering
@@ -1254,7 +1228,7 @@ def _load_full_lamost_catalog() -> pd.DataFrame:
 
 def _load_full_apogee_catalog() -> pd.DataFrame:
     """Load the full APOGEE catalog (733K rows), same as MultiDESA's get_dfs()."""
-    catalog_path = "/rg/perets_prj/ilay.kamai/apogee/allStar-dr17-synspec_rev1.csv"
+    catalog_path = f"{FAME_DATA}/apogee/allStar-dr17-synspec_rev1.csv"
     df = pd.read_csv(catalog_path)
     df = df[df["SNR"] > 0]
     df = df[(df["TEFF"] <= 7500) & (df["TEFF"] >= 3000)]
@@ -1291,9 +1265,9 @@ def _load_full_gaia_catalog() -> pd.DataFrame:
     renamed to upper-case so SpectraDataset's case-insensitive label lookup
     matches `prediction_labels=['TEFF']`.
     """
-    cat_path = "/home/users/ilay.kamai/work/gaia/dataset_catalog.pkl"
+    cat_path = f"{FAME_DATA}/gaia/dataset_catalog.pkl"
     if not os.path.exists(cat_path):
-        cat_path = "/home/users/ilay.kamai/work/gaia/dataset_catalog.csv"
+        cat_path = f"{FAME_DATA}/gaia/dataset_catalog.csv"
 
     print(f"Loading Gaia catalog from {cat_path}...")
     if cat_path.endswith(".pkl"):
@@ -1317,7 +1291,7 @@ def _load_full_gaia_catalog() -> pd.DataFrame:
 
     # Mirror MultiDESA gaia.get_dfs: backfill labels from the multimodal
     # crossmatch (LAMOST/APOGEE high-fidelity values) when the file exists.
-    multi_path = "/home/users/ilay.kamai/work/multimodal/multimodal_df_min1.parquet"
+    multi_path = f"{FAME_DATA}/multimodal/multimodal_df_min1.parquet"
     if os.path.exists(multi_path):
         print(f"Merging with multimodal catalog {multi_path} for label fill...")
         multi_df = pd.read_parquet(multi_path,
@@ -1401,8 +1375,15 @@ def encode_full_dataset(
     rank: int = 0,
     world_size: int = 1,
     max_samples: int | None = None,
+    config_override: str | None = None,
+    cache_prefix: str | None = None,
+    source_ids: str | None = None,
 ):
     """Encode the full native catalog for a modality (not filtered by Kepler crossmatch).
+
+    `config_override` / `cache_prefix`: encode
+    with another YAML (e.g. a label-free Gaia checkpoint) into
+    `{cache_root}/{cache_prefix}_{hash}/` instead of `{modality}_full_{hash}/`.
 
     Uses chunked inference to avoid OOM on large catalogs (5M+ LAMOST, 5.7M Gaia).
     Features, predictions, and targets are written to disk incrementally
@@ -1418,7 +1399,7 @@ def encode_full_dataset(
         print(f"Encoding FULL dataset: {modality}  (world_size={world_size})")
         print(f"{'='*60}")
 
-    cfg = _load_config(modality)
+    cfg = _load_config(modality, config_override)
     mod_cfg = MODALITY_CONFIG[modality]
 
     if modality == "lamost":
@@ -1449,6 +1430,11 @@ def encode_full_dataset(
         df = df.iloc[:max_samples].reset_index(drop=True)
         if is_main:
             print(f"  --max-samples cap: using first {len(df)} rows")
+    if source_ids:   # data scaling: encode only these Gaia source_ids (all their rows)
+        keep = np.load(source_ids).astype(np.int64)
+        df = df[df["source_id"].astype(np.int64).isin(keep)].reset_index(drop=True)
+        if is_main:
+            print(f"  --source-ids {source_ids}: {len(df)} rows for {len(keep)} requested ids")
 
     # Add RA/DEC uppercase if needed
     if "ra" in df.columns and "RA" not in df.columns:
@@ -1460,7 +1446,7 @@ def encode_full_dataset(
         print(f"  {modality} observations to encode: {len(df)}")
 
     # Use chunked inference for large datasets
-    cache = EncoderCache(cache_root, f"{modality}_full", ckpt)
+    cache = EncoderCache(cache_root, cache_prefix or f"{modality}_full", ckpt)
     chunk_dir = str(cache.path)
     cache._dir.mkdir(parents=True, exist_ok=True)
 
@@ -1516,7 +1502,7 @@ def encode_full_dataset(
     import json as _json
     import time as _time
     meta = {
-        "modality": f"{modality}_full",
+        "modality": cache_prefix or f"{modality}_full",
         "checkpoint_path": ckpt,
         "checkpoint_hash": cache._hash,
         "feature_shape": [total_n, int(features.shape[1])],
@@ -1524,7 +1510,7 @@ def encode_full_dataset(
         "feature_dim": int(features.shape[1]),
         "timestamp": _time.strftime("%Y-%m-%d %H:%M:%S"),
         "model_class": "SpectralViT",
-        "config_path": CONFIGS[modality],
+        "config_path": config_override or CONFIGS[modality],
         "labels": label_cols,
         "n_input_rows": len(df),
         "full_dataset": True,
@@ -1550,7 +1536,7 @@ def encode_tess_full(
 ):
     """Encode the full TESS dataset (all stars, not filtered by Kepler overlap).
 
-    `config_override` / `checkpoint_override` (Path B, 2026-05-04) let the
+    `config_override` / `checkpoint_override` (Path B) let the
     caller swap the config and/or checkpoint without editing the module
     constants. Defaults match `CONFIGS["tess"]` and `TESS_BEST_CHECKPOINT`.
 
@@ -1575,7 +1561,7 @@ def encode_tess_full(
     tess_df = pd.concat([train_df, val_df, test_df], ignore_index=True)
     print(f"  Full TESS catalog: {len(tess_df)} stars")
 
-    # 2026-05-04 swap to prot variant: apply the same data filters the
+    # Prot variant: apply the same data filters the
     # encoder was trained under so we encode the in-distribution subset,
     # not the entire 3.23M-star catalog. Two filters from `data_args`:
     #   - tmag_filter: keep Tmag <= threshold
@@ -1651,10 +1637,9 @@ def main():
     parser.add_argument("--max-samples", type=int, default=None,
                         help="Cap input rows (smoke testing). Applied per-modality "
                              "before DDP sharding.")
-    # Path-B overrides (2026-05-04) for the TESS path. Empty defaults fall
+    # Path-B overrides for the TESS path. Empty defaults fall
     # through to the constants in this module (CONFIGS["tess"] +
-    # TESS_BEST_CHECKPOINT). Used by `cluster/encode_tess_full_aircc.sbatch`
-    # to honor the TESS_CONFIG_PATH / TESS_CHECKPOINT_PATH env vars.
+    # TESS_BEST_CHECKPOINT).
     parser.add_argument("--tess-config", type=str, default=None,
                         help="Override TESS YAML config path (only used "
                              "with --modality tess --full-dataset)")
@@ -1681,6 +1666,13 @@ def main():
                              "name when running a different architecture "
                              "(e.g. kepler_activity_v2) so caches do not "
                              "shadow each other.")
+    # Generic spectra overrides (e.g. the label-free Gaia encoder).
+    parser.add_argument("--config", type=str, default=None,
+                        help="Override the modality YAML (full-dataset spectra modalities only)")
+    parser.add_argument("--cache-prefix", type=str, default=None,
+                        help="Cache subdirectory prefix instead of <modality>_full")
+    parser.add_argument("--source-ids", type=str, default=None,
+                        help="npy of Gaia source_ids: encode only those rows (gaia full-dataset only)")
     args = parser.parse_args()
 
     # DDP setup: torchrun sets RANK / WORLD_SIZE / LOCAL_RANK
@@ -1719,6 +1711,9 @@ def main():
                     mod, args.cache_root, device, args.batch_size,
                     rank=rank, world_size=world_size,
                     max_samples=args.max_samples,
+                    config_override=args.config,
+                    cache_prefix=args.cache_prefix,
+                    source_ids=args.source_ids,
                 )
         if world_size > 1:
             import torch.distributed as dist

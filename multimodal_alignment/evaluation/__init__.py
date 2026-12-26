@@ -11,8 +11,7 @@ Five checks; only 1, 2, 3, 5 gate progression to Stage 3+:
                                                                         AND Δ_CP_res ≤ 0.5·Δ_CP_raw)
 
 Spec: ``specs/prompts/03_alignment_training.md`` §"Stage 2 evaluation"; Check 5
-added 2026-05-07 to make the phase-diagram a real gate alongside the
-diagnostic-only Check 4.
+makes the phase-diagram a real gate alongside the diagnostic-only Check 4.
 """
 from multimodal_alignment.evaluation.types import CheckResult
 

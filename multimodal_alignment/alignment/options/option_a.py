@@ -4,7 +4,6 @@ Option A: Physics-anchored alignment.
 Shared heads regress logg (bilateral anchor). Residual heads predict
 modality-specific labels. No cross-modal loss beyond shared targets.
 
-Spec reference: research_plan §4.2 Option A.
 """
 from __future__ import annotations
 

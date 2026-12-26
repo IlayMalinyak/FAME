@@ -23,10 +23,7 @@ residual within each modality and reporting the same CCA/CKA — the gaps
 ``ρ̄_top_k − ρ̄_top_k^{shuf}`` and ``cka − cka^{shuf}`` are the signal
 above noise.
 
-DIAGNOSTIC ONLY — does not gate progression.
-
-Spec: 2026-05-19 user request (post-hoc independence audit of stellar
-``align_v3_full_vicreg_covHi_long``); CKA added 2026-05-20 alongside the
+DIAGNOSTIC ONLY — does not gate progression. The CKA readout pairs with the
 CKA cross-stream training penalty.
 """
 from __future__ import annotations

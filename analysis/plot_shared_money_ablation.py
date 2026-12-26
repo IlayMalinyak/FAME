@@ -5,7 +5,7 @@ figure with a single mode legend, a single Teff colourbar and per-row arm titles
 in the style of `umap_smoothness_ablation_logg.png`:
 
     row 1   with $L_{\rm smooth}$      (the adopted encoder)
-    row 2   without $L_{\rm smooth}$   (the ablation, [[lsmooth_ablation]])
+    row 2   without $L_{\rm smooth}$   (the ablation)
 
 The three columns are exactly the single-arm figure's panels: the Fourier mode
 shapes phi_n(Teff) on the clean-MS Teff lattice (annotated with R^2_Toep and the
@@ -45,15 +45,17 @@ import torch
 from matplotlib.colors import ListedColormap
 from matplotlib.lines import Line2D
 
+from util.paths import FAME_OUT
+
 from analysis.plot_shared_money import (AGES_PARQUET, BINARIES_PARQUET,
                                         CLUSTER_PROB_MIN, MASTER_PARQUET,
                                         SIGBAL_DUMP, WAVE1A_CAND, ZI_NPZ,
                                         count_nodes, toeplitz_r2)
 
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LOGS = ROOT / 'multimodal_alignment' / 'logs'
-BASE = 'align_perceiver_min1_recon1pass_cov1_galahabund_keplernewprot_pat60_s1'
-OUT_DIR = ROOT / 'multimodal_alignment' / 'plots' / 'eval_labels'
+LOGS = Path(FAME_OUT) / 'multimodal_alignment' / 'logs'
+BASE = 'fame'
+OUT_DIR = Path(FAME_OUT) / 'multimodal_alignment' / 'plots' / 'eval_labels'
 STEM = 'money_shared_smoothness'
 
 SEED = 0
@@ -133,7 +135,7 @@ def final_dir(run_dir: Path) -> Path:
     if env:
         return Path(env)
     tag = re.sub(r'^align_(perceiver_min1_recon1pass_cov1_*)?', '', run_dir.name)
-    return ROOT / 'multimodal_alignment' / 'plots' / f'final_figs_{tag or "untagged"}'
+    return Path(FAME_OUT) / 'multimodal_alignment' / 'plots' / f'final_figs_{tag or "untagged"}'
 
 
 def clean_ms_slice(run_dir: Path, label: str = 'teff'):
@@ -212,6 +214,71 @@ def clean_ms_slice(run_dir: Path, label: str = 'teff'):
     return raw, mods, masks, idx, ids[idx], v[idx]
 
 
+EXCLUDE = ROOT / 'docs' / 'leakfree_probe_rerun' / 'out' / 'exclude_alignment_train_val.npy'
+CROSS_SIG = ('lamost', 'apogee', 'gaia')   # the R^2_Toep star set's exact survey signature
+
+
+def cross_sig_leakfree_slice(run_dir: Path, label: str = 'teff'):
+    """The R^2_Toep convention star set, read from the run's all-star dump.
+
+    clean singles (analysis.gaussianity.sample) with exactly LAMOST+APOGEE+Gaia,
+    the label's control cut and range, minus the 300k alignment train/val draw
+    every published arm trained on. For teff this is cross_sig minus that draw
+    (9,079 stars), asserted. Features are the dump's modality-averaged shared
+    token, the same array R^2_Toep is scored on (analysis/toep_leakfree.py).
+    """
+    from analysis.gaussianity import sample
+    from analysis.gaussianity.config import MODS
+    from analysis.smoothctl_geometry import features as F
+    d = run_dir / 'features_shared_all'
+    assert (d / 'DUMP_ALL_DONE').exists(), f'{run_dir.name}: no finished all-star dump'
+    fe = F.load(d / 'features_all.npz')
+    ids, M = fe['ids'], fe['M']
+    masks = {m: M[:, j] for j, m in enumerate(MODS)}
+    S = sample.build(ids=ids, masks=masks, sidecar_dir=F.SIDECAR_DIR)
+    V = {'teff': S['teff'], 'logg': S['logg'], 'feh': S['feh']}
+    if label not in V:
+        raise SystemExit(f'--star-set cross_sig_leakfree supports teff/logg/feh, not {label}')
+    cfg = LABELS[label]
+    sig = np.all([masks[m] == (m in CROSS_SIG) for m in MODS], axis=0)
+    with np.errstate(invalid='ignore'):
+        keep = (S['clean'] & sig & cfg['control'](V) & np.isfinite(V[label])
+                & (V[label] >= cfg['lo']) & (V[label] < cfg['hi'])
+                & ~np.isin(ids, np.load(EXCLUDE)))
+    idx = np.where(keep)[0]
+    if label == 'teff':
+        ref = S['rows_cross_sig'][~np.isin(ids[S['rows_cross_sig']], np.load(EXCLUDE))]
+        assert S['cross_sig_name'] == '+'.join(m for m in MODS if m in CROSS_SIG), S['cross_sig_name']
+        assert np.array_equal(idx, ref), (len(idx), len(ref))
+    print(f'[money] {label}: {len(idx):,} leak-free cross_sig stars | control {cfg["control_txt"]}')
+    return fe['Sbar'][idx].astype(np.float32), ids[idx], V[label][idx]
+
+
+def sky_test_slice(run_dir: Path, label: str = 'teff'):
+    """Leak-free sky split: clean singles of the sky-test dump, the label's control cut.
+
+    Same loader, star set and pooled shared token as the toep/fig1 row of
+    analysis/smooth_latent_compare.py.
+    Mixed survey availability, not the exact LAMOST+APOGEE+Gaia
+    signature of the published figure; the test fold's largest exact signature has
+    1,363 clean MS stars, too few for 32 bins of 50.
+    """
+    from analysis.gaussianity import sample
+    from analysis.gaussianity.config import MODS
+    from analysis.smooth_latent_compare import SIDECAR_DIR, load
+    fe = load(run_dir.name)
+    S = sample.build(ids=fe['ids'], masks={m: fe['M'][m] for m in MODS}, sidecar_dir=SIDECAR_DIR)
+    V = {'teff': S['teff'], 'logg': S['logg'], 'feh': S['feh']}
+    if label not in V:
+        raise SystemExit(f'--star-set sky_test supports teff/logg/feh, not {label}')
+    cfg = LABELS[label]
+    with np.errstate(invalid='ignore'):
+        idx = np.where(S['clean'] & cfg['control'](V) & np.isfinite(V[label])
+                       & (V[label] >= cfg['lo']) & (V[label] < cfg['hi']))[0]
+    print(f'[money] {label}: {len(idx):,} sky-test stars | control {cfg["control_txt"]}')
+    return fe['shared'][idx], fe['ids'][idx], V[label][idx]
+
+
 def shared_mean(run_dir: Path, ckpt: str, raw, mods, masks, idx, device):
     from multimodal_alignment.evaluation.evaluate_alignment import \
         _build_module_from_checkpoint
@@ -270,7 +337,7 @@ def lattice(Sbar, tv, label: str = 'teff'):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument('--smooth-dir', default=str(LOGS / BASE))
-    ap.add_argument('--nosmooth-dir', default=str(LOGS / f'{BASE}_nosmooth'))
+    ap.add_argument('--nosmooth-dir', default=str(LOGS / f'{BASE}_no_smooth'))
     ap.add_argument('--checkpoint', default='best_checkpoint.pt')
     ap.add_argument('--label', default='teff', choices=sorted(LABELS),
                     help='the swept lattice axis; the other parameter is held')
@@ -295,6 +362,13 @@ def main() -> None:
                          'else is curves) and is what the paper wants. Only the '
                          'extension changes, so a pdf render cannot clobber the '
                          'published png.')
+    ap.add_argument('--star-set', default='raw', choices=['raw', 'cross_sig_leakfree', 'sky_test'],
+                    help='raw = the published path (binarity token file, forward pass); '
+                         'cross_sig_leakfree = the R^2_Toep convention set from the '
+                         'all-star dump, written to eval_labels/cross_sig_leakfree/')
+    ap.add_argument('--single-row', action='store_true',
+                    help='draw only the --smooth-dir arm, one row, no arm title '
+                         '(the main-text figure shows FAME alone)')
     args = ap.parse_args()
     cfg = LABELS[args.label]
     pc_pairs = tuple(tuple(int(v) - 1 for v in tok.split('-'))
@@ -314,21 +388,29 @@ def main() -> None:
     # row 1 = --smooth-dir: it is also what final_dir() derives the output
     # directory from, and the reference the row-2 PC signs are aligned to.
     arms = [(titles[0], Path(args.smooth_dir)),
-            (titles[1], Path(args.nosmooth_dir))]
+            (titles[1], Path(args.nosmooth_dir))][:1 if args.single_row else 2]
+    nrow = len(arms)
 
     res, rows, sids = {}, [], {}
     for lab, rd in arms:
-        raw, mods, masks, idx, sid, tv = clean_ms_slice(rd, args.label)
-        sids[lab] = sid
-        print(f'[money] {lab:24s} clean slice: {len(idx):,} stars')
-        Sbar = shared_mean(rd, args.checkpoint, raw, mods, masks, idx, device)
+        if args.star_set == 'cross_sig_leakfree':
+            Sbar, sid, tv = cross_sig_leakfree_slice(rd, args.label)
+            sids[lab] = sid
+        elif args.star_set == 'sky_test':
+            Sbar, sid, tv = sky_test_slice(rd, args.label)
+            sids[lab] = sid
+        else:
+            raw, mods, masks, idx, sid, tv = clean_ms_slice(rd, args.label)
+            sids[lab] = sid
+            print(f'[money] {lab:24s} clean slice: {len(idx):,} stars')
+            Sbar = shared_mean(rd, args.checkpoint, raw, mods, masks, idx, device)
         res[lab] = lattice(Sbar, tv, args.label)
 
-    a, b = (sids[l] for l, _ in arms)
+    a, b = sids[arms[0][0]], sids[arms[-1][0]]
     if not np.array_equal(a, b):
         raise SystemExit(f'the two arms do not share a sample ({len(a):,} vs '
                          f'{len(b):,}) — the panels would not be comparable')
-    ref, alt = (res[l] for l, _ in arms)
+    ref, alt = res[arms[0][0]], res[arms[-1][0]]
     if not np.allclose(ref[0], alt[0]):
         raise SystemExit('lattice bin centres differ between arms — refusing to '
                          'draw a row-by-row comparison')
@@ -337,15 +419,16 @@ def main() -> None:
     sgn = np.sign([ref[1][:, n] @ alt[1][:, n] for n in range(4)])
     sgn[sgn == 0] = 1.0
     c2, phi2, pcs2, cloud2, r22 = alt
-    res[arms[1][0]] = (c2, phi2 * sgn, pcs2 * np.r_[sgn, np.ones(pcs2.shape[1] - 4)],
-                       cloud2 * np.r_[sgn, np.ones(cloud2.shape[1] - 4)], r22)
-    print(f'[money] PC signs applied to row 2 ({arms[1][0]}): {sgn.astype(int)}')
+    # single row: ref is alt, sgn is all +1, so this is a no-op
+    res[arms[-1][0]] = (c2, phi2 * sgn, pcs2 * np.r_[sgn, np.ones(pcs2.shape[1] - 4)],
+                        cloud2 * np.r_[sgn, np.ones(cloud2.shape[1] - 4)], r22)
+    print(f'[money] PC signs applied to row 2 ({arms[-1][0]}): {sgn.astype(int)}')
 
     # One column per PC pair, plus the mode-shape column. The width tracks the
     # column count so the panels keep the published aspect instead of being
     # stretched to fill a fixed canvas.
     ncol = 1 + len(pc_pairs)
-    fig, axes = plt.subplots(2, ncol, figsize=(4.4 * ncol, 9.2), squeeze=False)
+    fig, axes = plt.subplots(nrow, ncol, figsize=(4.4 * ncol, 9.2 if nrow == 2 else 5.0), squeeze=False)
     sc = None
     for i, (lab, _) in enumerate(arms):
         centers, phi, pcs, cloud, r2 = res[lab]
@@ -366,7 +449,7 @@ def main() -> None:
                 + 'nodes ' + '·'.join(str(n) for n in nodes),
                 transform=ax.transAxes, fontsize=13.5, va='top', color=INK)
         ax.set_ylabel(rf'mode shape $\varphi_n({cfg["sym"]})$')
-        if i == 1:
+        if i == nrow - 1:
             ax.set_xlabel(cfg['axis'])
 
         for k, (p, q) in enumerate(pc_pairs):
@@ -377,7 +460,7 @@ def main() -> None:
             sc = ax.scatter(pcs[:, p], pcs[:, q], c=centers, cmap=LAT_CMAP,
                             s=54, zorder=3, edgecolor='white', linewidth=0.8)
             ax.set_ylabel(f'PC{q + 1}')
-            if i == 1:
+            if i == nrow - 1:
                 ax.set_xlabel(f'PC{p + 1}')
 
     titles = ['Fourier modes'] + [f'PC{p + 1}–PC{q + 1}' for p, q in pc_pairs]
@@ -388,7 +471,7 @@ def main() -> None:
     # the rect, so row 1's arm title has the same clearance it had before.
     # h_pad opens a band between the rows wide enough that row 2's arm title
     # clears row 1's x tick labels — without it the two collide
-    fig.tight_layout(rect=(0, 0.055, 0.93, 0.965), h_pad=6.6)
+    fig.tight_layout(rect=(0, 0.055, 0.93, 0.965) if nrow == 2 else (0, 0.10, 0.93, 1), h_pad=6.6)
 
     # one colourbar for both rows, one legend for the whole figure
     cax = fig.add_axes([0.945, 0.30, 0.017, 0.42])
@@ -402,26 +485,28 @@ def main() -> None:
 
     # per-row arm titles, centred over the row and placed from the real axes
     # geometry so they cannot drift when the layout changes
-    for i, (lab, _) in enumerate(arms):
+    for i, (lab, _) in enumerate(arms if nrow == 2 else []):
         bb_ = [axes[i, j].get_position() for j in range(ncol)]
         xc = 0.5 * (bb_[0].x0 + bb_[-1].x1)
         top = max(p.y1 for p in bb_)
         fig.text(xc, top + (0.056 if i == 0 else 0.014), lab, ha='center',
                  va='bottom', fontsize=19, fontweight='bold', color=INK)
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    final = final_dir(Path(args.smooth_dir))
+    out_dir = OUT_DIR if args.star_set == 'raw' else OUT_DIR / args.star_set
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final = out_dir if args.star_set == 'cross_sig_leakfree' else final_dir(Path(args.smooth_dir))
     final.mkdir(parents=True, exist_ok=True)
     # teff keeps the published filename untouched (collect_final_figs.sh looks
     # for it by name); every other label gets its own suffixed stem.
     stem = STEM + ('' if args.label == 'teff' else f'_{args.label}') + pc_suffix
     for ext in args.formats:
         name = f'{stem}{args.out_tag}.{ext.lstrip(".")}'
-        fig.savefig(OUT_DIR / name, bbox_inches='tight', dpi=300)
-        (final / name).write_bytes((OUT_DIR / name).read_bytes())
-        print(f'[money] wrote {OUT_DIR / name}')
+        fig.savefig(out_dir / name, bbox_inches='tight', dpi=300)
+        if final != out_dir:
+            (final / name).write_bytes((out_dir / name).read_bytes())
+        print(f'[money] wrote {out_dir / name}')
     plt.close(fig)
-    pd.DataFrame(rows).to_csv(OUT_DIR / f'{stem}{args.out_tag}.csv', index=False)
+    pd.DataFrame(rows).to_csv(out_dir / f'{stem}{args.out_tag}.csv', index=False)
     print(pd.DataFrame(rows).to_string(index=False))
     print(f'[final_figs] {final}')
 

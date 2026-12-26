@@ -5,7 +5,6 @@ One shared bottleneck per modality → multi-target expansion heads.
 Per-pair direction selection via Algorithm 1. Residual heads with
 optional modality-specific supervision.
 
-Spec reference: research_plan §4.2 Option B, prompt 02.
 """
 from __future__ import annotations
 

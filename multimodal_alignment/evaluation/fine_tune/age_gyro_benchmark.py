@@ -1,18 +1,17 @@
 """Gyro-only AGE benchmark on the astro_perceiver encoder.
 
 A *benchmark* fine-tune designed to be directly comparable to prior
-gyrochronology work (the reference recipe is
-``multimodal_alignment/finetune_age_example_athena.py`` ::
-``create_train_test_dfs``): predict ``log10(age / Gyr)`` from the gyro-only age
+gyrochronology work (the reference recipe is the
+DESA age fine-tune ``create_train_test_dfs``): predict ``log10(age / Gyr)`` from the gyro-only age
 table ``ages_dataset_gyro.csv`` with a **freeze/unfreeze x XGBoost/transformer**
 arm sweep, where EVERY arm shares ONE seeded train / val / test split so the
 numbers are mutually comparable.
 
-Split (athena protocol, exactly):
+Split (``nested`` protocol, as the reference recipe):
   * ``train_test_split(test_size=0.2, random_state=42)``  -> 80% train / 20% rest
   * the 20% rest is halved ``train_test_split(test_size=0.5, random_state=42)``
     -> 10% val / 10% test
-  * **val = the CQR calibration set** (athena calibrates the conformal bands on
+  * **val = the CQR calibration set** (the reference calibrates the conformal bands on
     the validation fold), **test = the held-out benchmark** scored in the
     summary. Early-stopping uses an internal fold carved from train.
 
@@ -51,6 +50,7 @@ import numpy as np
 import pandas as pd
 
 import matplotlib
+from util.paths import FAME_DATA
 matplotlib.use("Agg")
 
 import torch
@@ -83,7 +83,7 @@ from multimodal_alignment.evaluation.fine_tune import age_transformer as _AT
 
 # The gyro-only age table (TARS/Bouma+Angus gyrochronology). Keyed by Kepler ID
 # (KID); the alignment master provides the KID -> gaia_source_id bridge.
-GYRO_CSV = Path("/home/ilay.kamai/work/lightPred/tables/ages_dataset_gyro.csv")
+GYRO_CSV = Path(FAME_DATA, "lightPred/tables/ages_dataset_gyro.csv")
 
 
 # --------------------------------------------------------------------------- #
@@ -339,7 +339,7 @@ def main():
     ap.add_argument("--gyro-csv", type=Path, default=GYRO_CSV)
     # ---- prior-work (DESA finetune_age.py) replication switches --------------
     # Defaults reproduce THIS benchmark's historical behaviour exactly; set them
-    # to match /home/ilay.kamai/work/DESA/finetune_age.py when the number
+    # to match DESA finetune_age.py when the number
     # has to be comparable to that paper.
     ap.add_argument("--target-space", choices=["log10", "linear_norm"],
                     default="log10",
@@ -379,8 +379,8 @@ def main():
                          "Kepler-field subset. Extracts/shares age_raw_tokens.npz.")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--split-mode", dest="split_mode",
-                    choices=["athena", "full_cal"], default="athena",
-                    help="athena (default): 80/10/10 train/cal/test via nested "
+                    choices=["nested", "full_cal"], default="nested",
+                    help="nested (default): 80/10/10 train/cal/test via nested "
                          "train_test_split. full_cal: the age_transformer 'full' "
                          "split R._split_full_with_cal(eligible, 0.2, 0.15, seed) "
                          "= 20%% test / 15%% cal / 65%% train — use this (with the "
@@ -535,7 +535,7 @@ def main():
         print(f"[population] --require-modalities {want}: "
               f"{int((pres & np.isfinite(y)).sum())} of {n_before} labelled stars kept")
 
-    # --- ONE shared split (athena protocol), reused by every arm -------------
+    # --- ONE shared split (nested protocol), reused by every arm -------------
     pms_z = np.log10(args.min_age_myr / 1e3) if args.min_age_myr > 0 else -np.inf
     eligible = np.flatnonzero(np.isfinite(y) & (y >= pms_z))
     n_drop = int((np.isfinite(y) & (y < pms_z)).sum())
@@ -561,7 +561,7 @@ def main():
     else:
         tr, rest = train_test_split(eligible, test_size=0.2, random_state=args.seed)
         cal, te = train_test_split(rest, test_size=0.5, random_state=args.seed)
-        _layout = "80/10/10 (athena)"
+        _layout = "80/10/10 (nested)"
     tr = np.asarray(tr); cal = np.asarray(cal); te = np.asarray(te)
     print(f"[split] eligible={len(eligible)} (dropped {n_drop} <{args.min_age_myr:.0f}Myr) "
           f"-> train={len(tr)} val/cal={len(cal)} test={len(te)} "

@@ -47,10 +47,12 @@ from nn.utils import init_model, load_checkpoints_ddp, load_scheduler
 from nn.scheduler import WarmupScheduler
 from nn.optim import QuantileLoss, CQR
 from util.utils import *
+from util.sky_split import sky_frames, ENV as SKY_ENV
 from util.scalars import *
 from util.plot_training import run_training_diagnostics
 from util.plot_transform_steps import plot_real_lightcurve_transforms
 from postprocess.unimodal import postprocess_lightcurve
+from util.paths import FAME_DATA, FAME_OUT, REPO, load_yaml
 
 MODELS = {'DoubleInputRegressor': DoubleInputRegressor,
  'ContrastiveViT': ContrastiveViT, 'ACFContrastiveViT': ACFContrastiveViT,
@@ -58,17 +60,16 @@ MODELS = {'DoubleInputRegressor': DoubleInputRegressor,
 
 
 # The cached dataframe (tess_df_cached.pkl) stores absolute HDF5 paths from
-# the original cluster, where data lived under /home/ilay.kamai/work. On the
-# new cluster the same data is mounted at /home/ilay.kamai/work, so
-# every cached path needs the prefix rewritten before h5py.File() will
-# succeed. _dp() and the remap in get_dfs() do that rewrite.
-_DATA_ROOT_OLD = '/home/ilay.kamai/work'         # prefix in cached pkl paths
-_DATA_ROOT = os.environ.get('TESS_DATA_ROOT', '/home/ilay.kamai/work')
+# the machine that built it. If the data now lives elsewhere, set TESS_DATA_ROOT and
+# every cached path gets the $FAME_DATA prefix rewritten before h5py.File() opens it;
+# _dp() and the remap in get_dfs() do that rewrite.
+_DATA_ROOT_OLD = FAME_DATA         # prefix in cached pkl paths
+_DATA_ROOT = os.environ.get('TESS_DATA_ROOT', FAME_DATA)
 _DATA_ROOT_DEFAULT = _DATA_ROOT_OLD              # source for the remap
 
 
 def _dp(p: str) -> str:
-    """Remap a hardcoded /home/ilay.kamai/work path to TESS_DATA_ROOT."""
+    """Remap a $FAME_DATA path to TESS_DATA_ROOT."""
     if isinstance(p, str) and p.startswith(_DATA_ROOT_DEFAULT):
         return _DATA_ROOT + p[len(_DATA_ROOT_DEFAULT):]
     return p
@@ -122,7 +123,7 @@ def plot_dataset_samples(dataset, n_samples):
             axes[j,0].set_ylabel(channels_names[j])
         fig.suptitle(f'TIC {final_info['ID']}, Prot: {final_info['Prot']*BOUNDS['MAX_PROT']:.2f}')
         plt.tight_layout()
-        plt.savefig(_dp(f'/home/ilay.kamai/work/MultiDESA/images/example_tess_{i}.png'))
+        plt.savefig(_dp(f'{FAME_OUT}/images/example_tess_{i}.png'))
         plt.close()
 
 def priority_merge_prot(dataframes, target_df):
@@ -235,15 +236,15 @@ def consistency_merge_prot(dataframes, target_df, tolerance=0.2, min_sources=2):
     return merged
 
 def get_prot_dfs():
-    lightpred_df = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv'))
+    lightpred_df = pd.read_csv(_dp(f'{FAME_DATA}/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv'))
     lightpred_df['Prot_ref'] = 'lightpred'
     lightpred_df.rename(columns={'predicted period': 'Prot'}, inplace=True)
 
-    santos_df = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/santos_periods_19_21.csv'), low_memory=False)
+    santos_df = pd.read_csv(_dp(f'{FAME_DATA}/lightPred/tables/santos_periods_19_21.csv'), low_memory=False)
     santos_df['Prot_ref'] = 'santos'
-    mcq14_df = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/Table_1_Periodic.txt'))
+    mcq14_df = pd.read_csv(_dp(f'{FAME_DATA}/lightPred/tables/Table_1_Periodic.txt'))
     mcq14_df['Prot_ref'] = 'mcq14'
-    reinhold_df = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/reinhold2023.csv'), low_memory=False)
+    reinhold_df = pd.read_csv(_dp(f'{FAME_DATA}/lightPred/tables/reinhold2023.csv'), low_memory=False)
     reinhold_df['Prot_ref'] = 'reinhold'
 
     p_dfs = [lightpred_df, santos_df, mcq14_df, reinhold_df]
@@ -295,7 +296,7 @@ def get_variability_classes(df):
     print(reverse_mapping)
     return df, reverse_mapping
 
-def plot_distributions(df, out_dir=_dp('/home/ilay.kamai/work/MultiDESA/images')):
+def plot_distributions(df, out_dir=_dp(f'{FAME_OUT}/images')):
     os.makedirs(out_dir, exist_ok=True)
     for col in ['Prot', 'Tmag', 'logg_gspphot']:
         if col in df.columns:
@@ -314,8 +315,10 @@ def plot_distributions(df, out_dir=_dp('/home/ilay.kamai/work/MultiDESA/images')
                 print(f"Saved {col} distribution plot to {out_dir}")
 
 def _dfs_cache_key(filter_df, n_samples, split_seed):
+    sky = os.environ.get(SKY_ENV)   # a sky-split run must never load a cached random split
     return (f"dfs_seed{split_seed}_filter{int(bool(filter_df))}"
-            f"_n{n_samples if n_samples else 'all'}")
+            f"_n{n_samples if n_samples else 'all'}"
+            + (f"_{os.path.basename(sky.rstrip('/'))}" if sky else ""))
 
 
 def _load_dfs_cache(cache_dir, key):
@@ -398,8 +401,8 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
     print("Loading TESS HDF5 index...")
     # Load HDF5 Index with Caching
     print("Loading TESS HDF5 index...")
-    hdf5_index_path = _dp('/home/ilay.kamai/work/tess/catalogs/tess_hdf5_index_enriched.csv')
-    cache_path = _dp('/home/ilay.kamai/work/tess/catalogs/tess_df_cached.pkl')
+    hdf5_index_path = _dp(f'{FAME_DATA}/tess/catalogs/tess_hdf5_index_enriched.csv')
+    cache_path = _dp(f'{FAME_DATA}/tess/catalogs/tess_df_cached.pkl')
 
     if os.path.exists(cache_path):
         print(f"Loading cached dataframe from {cache_path}...")
@@ -450,8 +453,7 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
         tess_df.to_pickle(cache_path)
     
     # Load Catalogs
-    # berger_cat = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/berger_catalog_full.csv'))
-    godoy_rivera = pd.read_csv(_dp('/home/ilay.kamai/work/lightPred/tables/GodoyRivera25_TableA1.csv'), low_memory=False)
+    godoy_rivera = pd.read_csv(_dp(f'{FAME_DATA}/lightPred/tables/GodoyRivera25_TableA1.csv'), low_memory=False)
     
     # Process GodoyRivera
     godoy_rivera, cls_dict = get_variability_classes(godoy_rivera)
@@ -464,7 +466,7 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
     # Merge to get KID
     tess_df = tess_df.merge(godoy_rivera[['GaiaDR3', 'KID']], on='GaiaDR3', how='left')
 
-    var_df = pd.read_csv(_dp('/home/ilay.kamai/work/tess/catalogs/tess_variables_Gao_2025.csv'))
+    var_df = pd.read_csv(_dp(f'{FAME_DATA}/tess/catalogs/tess_variables_Gao_2025.csv'))
     var_df.rename(columns={'ID':'TIC'}, inplace=True)
     tess_df = tess_df.merge(var_df[['TIC', 'Type']], on='TIC', how='left')
     print("number of variables: ", len(tess_df[tess_df['Type'].notna()]))
@@ -472,7 +474,7 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
     
 
     # Now we have KID, we can merge with Berger and others if needed
-    tess_df['ID'] = tess_df['TIC'] # use TIC as ID for now, or KID? user said "KID would come from this merge"
+    tess_df['ID'] = tess_df['TIC'] # TIC as ID; KID comes from the Kepler merge
     print("distance nans: ", tess_df['distance_gspphot'].isna().sum())
     print("parallax nans: ", tess_df['parallax'].isna().sum())
 
@@ -507,13 +509,13 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
 
     print("Prot not nans: ", tess_df['Prot'].notna().sum())
 
-    clusters_prot = ascii.read(_dp('/home/ilay.kamai/work/lightPred/tables/chronoflow2025.txt')).to_pandas()
+    clusters_prot = ascii.read(_dp(f'{FAME_DATA}/lightPred/tables/chronoflow2025.txt')).to_pandas()
     clusters_prot.rename(columns={'Prot':'Prot_cluster'}, inplace=True)
     tess_df = tess_df.merge(clusters_prot, on='GaiaDR3', how='left')
     tess_df['Prot'] = tess_df['Prot'].fillna(tess_df['Prot_cluster'])
     print("Prot not nans after clusters: ", tess_df['Prot'].notna().sum())
 
-    tars_df = pd.read_feather(_dp("/home/ilay.kamai/work/tess/catalogs/TARS.feather"))
+    tars_df = pd.read_feather(_dp(f"{FAME_DATA}/tess/catalogs/TARS.feather"))
     tars_df.rename(columns={'TICID':'TIC', 'adopted_period':'TARS_Prot', 'adopted_period_unc':'TARS_Prot_err'}, inplace=True)
     # Only merge the columns we need from TARS to avoid duplicates (Tmag, parallax, etc.)
     tars_merge_cols = ['TIC', 'TARS_Prot', 'TARS_Prot_err']
@@ -555,8 +557,12 @@ def get_dfs(filter_df=True, n_samples=None, split_seed=1234):
     print("before split: ", len(tess_df))
 
     print(f"train/val/test split seed: {split_seed}")
-    train_df, test_df = train_test_split(tess_df, test_size=0.2, random_state=split_seed)
-    val_df, test_df = train_test_split(test_df, test_size=0.5, random_state=split_seed)
+    _sky = sky_frames(tess_df, 'tess', 'TIC')
+    if _sky is not None:
+        train_df, val_df, test_df = _sky
+    else:
+        train_df, test_df = train_test_split(tess_df, test_size=0.2, random_state=split_seed)
+        val_df, test_df = train_test_split(test_df, test_size=0.5, random_state=split_seed)
     print("variables in train/val/test: ",
      len(train_df[train_df['target_Type'].notna()]),
       len(val_df[val_df['target_Type'].notna()]),
@@ -667,11 +673,11 @@ def get_model(args, args_dir):
     using_vicreg = args.ssl_method == 'vicreg'
 
     if 'ContrastiveViT' in args.model_name:
-        model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+        model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         if 'ACF' in args.model_name:
-            cnn_args = Container(**yaml.safe_load(open(args_dir, 'r'))['CNNEncoder'])
+            cnn_args = Container(**load_yaml(args_dir)['CNNEncoder'])
             model = MODELS[args.model_name](model_args, transformer_args=conformer_args, cnn_args=cnn_args)
         else:
             model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
@@ -681,7 +687,7 @@ def get_model(args, args_dir):
         return model, model_args
 
     elif args.model_name == 'MambaConformerSimSiam':
-        model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
+        model_args = Container(**load_yaml(args_dir)[args.model_name])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
@@ -689,26 +695,26 @@ def get_model(args, args_dir):
         model = init_model(model, model_args)
 
     elif args.model_name == 'ChronosLC':
-        model_args_dict = yaml.safe_load(open(args_dir, 'r'))[args.model_name]
+        model_args_dict = load_yaml(args_dir)[args.model_name]
         model_args = Container(**model_args_dict)
         backbone = Chronos2LightCurveEncoder(model_args)
         model = MultiTaskSimSiam(backbone, model_args)
         return model, {'model_args': model_args.__dict__}
 
     elif args.model_name == 'ChronosForecast':
-        model_args_dict = yaml.safe_load(open(args_dir, 'r'))[args.model_name]
+        model_args_dict = load_yaml(args_dir)[args.model_name]
         model_args = Container(**model_args_dict)
         model = ChronosForecastModel(model_args)
         return model, {'model_args': model_args.__dict__}
 
     elif args.model_name == 'DoubleInputRegressor':
-        model_args =  Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
+        model_args =  Container(**load_yaml(args_dir)[args.model_name])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
-        cnn_args = Container(**yaml.safe_load(open(args_dir, 'r'))['CNNEncoder'])
-        astroconf_args = Container(**yaml.safe_load(open(args_dir, 'r'))['AstroConformer'])
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        cnn_args = Container(**load_yaml(args_dir)['CNNEncoder'])
+        astroconf_args = Container(**load_yaml(args_dir)['AstroConformer'])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         light_encoder1 = CNNEncoder(cnn_args)
         light_encoder2 = Astroconformer(astroconf_args)
         light_encoder2 = init_model(light_encoder2, astroconf_args)
@@ -722,7 +728,7 @@ def get_model(args, args_dir):
         if ssl_method == 'vicreg' or using_vicreg:
              model = MultiTaskVicReg(backbone, model_args)
         elif ssl_method == 'dualformer':
-            dualformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['DualFormerLC'])
+            dualformer_args = Container(**load_yaml(args_dir)['DualFormerLC'])
             for attr in ['prediction_labels', 'meta_labels', 'num_cls']:
                 if hasattr(model_args, attr) and not hasattr(dualformer_args, attr):
                     setattr(dualformer_args, attr, getattr(model_args, attr))
@@ -732,8 +738,8 @@ def get_model(args, args_dir):
         model = init_model(model, model_args)
 
     elif args.model_name == 'MultiEncoder':
-        model_args =  Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        model_args =  Container(**load_yaml(args_dir)[args.model_name])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
@@ -855,7 +861,7 @@ def test_dataset_samples(dataset, num_iters=100):
         ax[1].set_title(f"Sector2: {info['sector2']}")
         ax[1].legend()
         fig.suptitle(f"Sample {i}: {info['ID']}")
-        plt.savefig(_dp(f'/home/ilay.kamai/work/MultiDESA/images/tess_{i}.png'))
+        plt.savefig(_dp(f'{FAME_OUT}/images/tess_{i}.png'))
         plt.close()
 
 def _extract_flux_sequences(view):
@@ -970,8 +976,8 @@ def test_chronos_loader(dataloader, num_batches=2):
 if __name__ == "__main__":
 
     local_rank, world_size, gpus_per_node = setup()
-    args_dir = _dp('/home/ilay.kamai/work/MultiDESA/configs/tess.yaml')
-    data_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Data'])
+    args_dir = _dp(f'{REPO}/configs/tess.yaml')
+    data_args = Container(**load_yaml(args_dir)['Data'])
     # If loading checkpoint, use its directory as log_dir
     if data_args.load_checkpoint and hasattr(data_args, 'checkpoint_path') and data_args.checkpoint_path:
         checkpoint_dir = os.path.dirname(data_args.checkpoint_path)
@@ -1109,7 +1115,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters in model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
 
     if using_chronos_forecast:
         reg_loss_fn = None
@@ -1352,7 +1358,7 @@ if __name__ == "__main__":
                 # SVD Analysis
                 try:
                     import sys
-                    sys.path.append(_dp('/home/ilay.kamai/work/MultiDESA/analysis'))
+                    sys.path.append(_dp(f'{REPO}/analysis'))
                     from analyze_svd_features import run_svd_analysis
                     
                     run_svd_analysis(
@@ -1381,9 +1387,9 @@ if __name__ == "__main__":
                     import traceback
                     traceback.print_exc()
 
-                # Isotropy Analysis (SIGReg)
+                # Isotropy Analysis
                 try:
-                    sys.path.append(_dp('/home/ilay.kamai/work/MultiDESA/analysis'))
+                    sys.path.append(_dp(f'{REPO}/analysis'))
                     from analyze_isotropy import run_isotropy_analysis
                     
                     if hasattr(test_dataloader.dataset, 'return_heavy_meta'):

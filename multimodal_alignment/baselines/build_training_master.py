@@ -13,7 +13,7 @@ passing `activity_supervised_split.parquet` straight to `train_supervised.py
   * the split also lacks the path/id columns (`lamost_obsid`, `apogee_path`,
     `ra`/`dec`, `KID`, `galah_sobject_id`) needed to reach a file at all;
   * training ran 14 epochs on all-zero inputs, early-stopped, exited 0
-    (job 152742: 171,421/171,421 stars with zero loadable modalities).
+    (171,421/171,421 stars with zero loadable modalities).
 
 This script is that step, plus the availability report the run should have printed
 the first time. The dataset now raises instead of defaulting when the has_*
@@ -34,8 +34,9 @@ import pandas as pd
 
 from multimodal_alignment.baselines.raw_multimodal_dataset import (
     SUPPORTED, build_master)
+from util.paths import FAME_DATA
 
-MASTER_RAW = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+MASTER_RAW = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 
 
 def main():

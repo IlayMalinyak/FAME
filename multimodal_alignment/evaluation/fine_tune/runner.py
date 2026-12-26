@@ -17,6 +17,7 @@ Both modes share the same probe families, so you can read their gap as
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import time
 from dataclasses import asdict
@@ -27,6 +28,7 @@ import torch
 import yaml
 from torch.utils.data import DataLoader, Subset
 
+from util import sky_split
 from multimodal_alignment.dataset import (
     MultimodalRecordDataset, collate_records,
 )
@@ -57,8 +59,7 @@ CLASSIFICATION_PROBES = ("logistic", "mlp", "transformer")
 FEATURE_SPACES = ("shared", "shared_mean", "residual", "full", "mean_full")
 SPLIT_MODES = ("full", "clean")
 
-# Down-selected probe per label (from the v10 smooth1_einv fine-tune sweep,
-# job 27052). mean_full is the chosen fusion space across the board; per-task
+# Down-selected probe per label (from a fine-tune sweep). mean_full is the chosen fusion space across the board; per-task
 # probe is the winner on alignment_test split. Physical-type aggregates
 # (phys_*) inherit the transformer choice from their constituent surveys.
 SELECTED_PROBE_PER_LABEL: dict[str, tuple[str, str]] = {
@@ -115,6 +116,8 @@ def _identity(x: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def _load_split_kids(splits_dir: str, fold: str) -> set[int]:
+    if os.environ.get(sky_split.ENV):   # the clean splits then read the sky table (_clean_masks); the legacy list is unused
+        return set()
     path = Path(splits_dir) / f"multimodal_{fold}.txt"
     with open(path) as f:
         return {int(line.strip()) for line in f if line.strip()}
@@ -159,13 +162,25 @@ def _split_full_with_cal(eligible_idx: np.ndarray,
     return tr, cal, te
 
 
+def _clean_masks(eligible_idx: np.ndarray, star_ids: np.ndarray,
+                 test_kids: set[int]) -> tuple[np.ndarray, np.ndarray]:
+    """(test, train-pool) masks over eligible_idx. Under $FAME_SKY_SPLIT: test =
+    sky-test stars, pool = sky train + val; buffer and unlisted stars are used
+    for nothing. Unset: the legacy alignment-test list and its complement."""
+    side = sky_split.table_sides(np.asarray(star_ids)[eligible_idx], "align")
+    if side is None:
+        in_test = np.array([int(star_ids[i]) in test_kids for i in eligible_idx], dtype=bool)
+        return in_test, ~in_test
+    return side == "test", np.isin(side, ["train", "val"])
+
+
 def _split_clean(eligible_idx: np.ndarray, star_ids: np.ndarray,
                  test_kids: set[int]) -> tuple[np.ndarray, np.ndarray]:
     """Train = eligible AND NOT in alignment-test-split; Test = eligible AND in
     alignment-test-split."""
-    in_test = np.array([int(star_ids[i]) in test_kids for i in eligible_idx])
+    in_test, in_pool = _clean_masks(eligible_idx, star_ids, test_kids)
     te = eligible_idx[in_test]
-    tr = eligible_idx[~in_test]
+    tr = eligible_idx[in_pool]
     return tr, te
 
 
@@ -176,9 +191,9 @@ def _split_clean_with_cal(eligible_idx: np.ndarray, star_ids: np.ndarray,
     remainder so cal is also unseen by the alignment encoder during the SSL
     pretraining (in expectation — cal is drawn uniformly from alignment_train
     ∪ alignment_val labelled stars)."""
-    in_test = np.array([int(star_ids[i]) in test_kids for i in eligible_idx])
+    in_test, in_pool = _clean_masks(eligible_idx, star_ids, test_kids)
     te = eligible_idx[in_test]
-    tr_pool = eligible_idx[~in_test]
+    tr_pool = eligible_idx[in_pool]
     rng = np.random.RandomState(seed)
     perm = rng.permutation(len(tr_pool))
     n_cal = max(1, int(round(len(tr_pool) * cal_fraction)))
@@ -422,8 +437,7 @@ def run_probe_with_uq(probe_name: str, X: np.ndarray, y: np.ndarray,
             # When the faithful matrix is in use, ALSO score the legacy
             # feature-zero drop on the same probe. No extra extraction, one
             # extra predict — and it measures the shared_mean leak directly
-            # (R2_droplegacy - R2_drop) instead of leaving it assumed. Every
-            # pre-2026-07-30 *_drop number is the legacy one.
+            # (R2_droplegacy - R2_drop) instead of leaving it assumed.
             if eval_drop_X is not None and eval_drop_cols is not None \
                     and len(eval_drop_cols) > 0:
                 X_te_leaky = np.asarray(X[te], dtype=np.float32).copy()

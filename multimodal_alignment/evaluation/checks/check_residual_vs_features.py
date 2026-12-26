@@ -19,7 +19,6 @@ residual stream is genuinely leaking modality-specific signal.
 DIAGNOSTIC ONLY — does not gate progression (Checks 1–3 do). Reuses the
 probe + split machinery from ``check_residual_preservation``.
 
-Spec: user-driven amendment, 2026-05-14.
 """
 from __future__ import annotations
 

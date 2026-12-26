@@ -15,7 +15,6 @@ run 11744, so this is worth watching).
 
 DIAGNOSTIC ONLY — does not gate progression.
 
-Spec: user-driven amendment, 2026-05-14.
 """
 from __future__ import annotations
 

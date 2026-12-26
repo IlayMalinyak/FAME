@@ -28,7 +28,7 @@ both arms, and uses the UMAP only to show what that number looks like:
                    smooth latent is supposed to buy.
 
 ⚠️ SEED. Best-checkpoint selection on this plateau is close to a random draw
-(see feedback_alignment_seed_spread), so a with/without gap only means something
+so a with/without gap only means something
 if it is bigger than the seed-to-seed gap in the same metric. Pass a second seed
 of the SAME arm as a third run and compare the two gaps before claiming anything.
 
@@ -54,8 +54,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 
+from util.paths import FAME_OUT
+
 ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT_DIR = ROOT / "multimodal_alignment" / "plots" / "eval_labels"
+OUT_DIR = Path(FAME_OUT) / "multimodal_alignment" / "plots" / "eval_labels"
 
 INK, MUTED, GRID = "#16262e", "#5a6167", "#c8ccce"
 CMAP = ListedColormap(plt.get_cmap("magma_r")(np.linspace(0.18, 0.90, 256)))
@@ -70,7 +72,8 @@ plt.rcParams.update({
 
 
 def load_run(run_dir: Path, fold: str) -> dict:
-    f = run_dir / "features" / f"features_{fold}.npz"
+    # a run may also be given as the dump file itself (e.g. the published features_test_aircc.npz)
+    f = run_dir if run_dir.suffix == ".npz" else run_dir / "features" / f"features_{fold}.npz"
     if not f.exists():
         raise SystemExit(
             f"missing {f}\nDump it first:\n"
@@ -153,16 +156,22 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--metrics-in-title", action="store_true",
                     help="print E/E_shuf + kNN R2 + kNN dispersion in the panel "
-                         "titles. OFF by default — the numbers live in the CSV "
-                         "and in docs/lsmooth_ablation_diagnostics.md §2, which "
-                         "has room to define them.")
+                         "titles. OFF by default — the numbers live in the CSV.")
     ap.add_argument("--out-tag", default="")
     ap.add_argument("--panel-size", type=float, default=5.4,
                     help="inches per panel; raise it for a one-row figure")
     ap.add_argument("--point-size", type=float, default=2.0)
     ap.add_argument("--pdf", action="store_true",
                     help="also write a vector .pdf (PNG-only by default)")
+    ap.add_argument("--exclude", default=None, metavar="NPY",
+                    help="star ids to drop before subsampling, e.g. the alignment train/val draw "
+                         "(exclude_alignment_train_val.npy)")
+    ap.add_argument("--out-dir", default=None, help="default multimodal_alignment/plots/eval_labels")
     args = ap.parse_args()
+    global OUT_DIR
+    if args.out_dir:
+        OUT_DIR = Path(args.out_dir)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     runs = []
     for spec in args.run:
@@ -182,6 +191,11 @@ def main() -> None:
     common = np.array(sorted(common), dtype=np.int64)
     print(f"[cmp] {len(common):,} stars common to all {len(data)} arms "
           f"(fold={args.fold})")
+    if args.exclude:
+        ex = np.load(args.exclude)
+        n0 = len(common)
+        common = common[~np.isin(common, ex)]
+        print(f"[cmp] --exclude removed {n0 - len(common):,} stars -> {len(common):,}")
 
     rng = np.random.RandomState(args.seed)
     if args.max_points and len(common) > args.max_points:
@@ -292,10 +306,9 @@ def main() -> None:
             for s in ("top", "right", "bottom", "left"):
                 ax.spines[s].set_visible(False)
             if i == 0:
-                # The three metrics are NOT in the panel title by default (user,
-                # 2026-07-30): they are the quantitative result and belong in the
-                # CSV + docs/lsmooth_ablation_diagnostics.md §2, where each one
-                # can be defined. A number in a title has no room for its
+                # The three metrics are NOT in the panel title by default: they
+                # are the quantitative result and belong in the CSV, where each
+                # one can be defined. A number in a title has no room for its
                 # definition, and E/E_shuf in particular is the loss term itself
                 # — printing it on the figure invites reading it as independent
                 # evidence. `--metrics-in-title` restores the old annotation.
@@ -315,7 +328,7 @@ def main() -> None:
                  f"({len(common):,} {args.fold} stars, same stars in every panel)",
                  fontsize=16, fontweight="bold", y=1.005)
     fig.tight_layout()
-    # PNG only by default (user, 2026-07-29 — the PDFs went unused); --pdf
+    # PNG only by default; --pdf
     # opts back in for a vector copy.
     for ext in (("png", "pdf") if args.pdf else ("png",)):
         fig.savefig(OUT_DIR / f"umap_smoothness_ablation{args.out_tag}.{ext}",

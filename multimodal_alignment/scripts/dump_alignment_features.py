@@ -201,6 +201,9 @@ def main():
     ap.add_argument("--save-per-modality", action="store_true",
                     help="also save per-modality shared+residual tokens (large).")
     ap.add_argument("--no-umap", action="store_true")
+    ap.add_argument("--ids", type=Path, default=None,
+                    help="text file of anchor ids (one per line): dump only these stars, any fold "
+                         "(AstroM3 comparison)")
     ap.add_argument("--no-residual", action="store_true",
                     help="with --save-per-modality: write only the per-survey "
                          "SHARED tokens (geometry readouts; ~4x smaller)")
@@ -213,15 +216,6 @@ def main():
 
     with open(run_dir / "config.json") as f:
         cfg = json.load(f)
-    # Runs trained on AIRCC store /home/users/<u>/... paths; on Athena the same
-    # tree lives at /home/<u>/... . Remap only when the stored path is missing.
-    def _remap(v):
-        if isinstance(v, str) and v.startswith("/home/users/") and not os.path.exists(v):
-            return v.replace("/home/users/", "/home/", 1)
-        if isinstance(v, dict):
-            return {k: _remap(x) for k, x in v.items()}
-        return v
-    cfg = {k: _remap(v) for k, v in cfg.items()}
     mods = cfg.get("modalities")
     print(f"[dump] run={run_dir.name} fold={args.fold} device={device} mods={mods}")
 
@@ -234,13 +228,22 @@ def main():
         cache_dirs=cfg.get("cache_dirs"),
         aux_enabled=bool(cfg.get("aux_enabled", False)),
         aux_stats_path=cfg.get("aux_stats_path"),
+        kinematics_path=cfg.get("kinematics_path"),
     )
 
-    if args.fold == "all":
+    if args.ids is not None:
+        want = {int(x) for x in args.ids.read_text().split() if x.strip()}
+        idx = [i for i, k in enumerate(dataset.kids) if k in want]
+        subset = Subset(dataset, idx)
+        print(f"[dump] --ids: {len(idx)} of {len(want)} requested stars are in the aligned set")
+    elif args.fold == "all":
         subset = dataset
         print(f"[dump] entire aligned (n>=2) set: {len(dataset)} stars")
     else:
-        kids = load_split_kids(cfg["splits_dir"], args.fold)
+        from util.sky_split import table_sides
+        sides = table_sides(dataset.kids, "align")   # leak-free runs: the audited sky side, not the random txt lists
+        kids = (load_split_kids(cfg["splits_dir"], args.fold) if sides is None
+                else {k for k, s in zip(dataset.kids, sides) if s == args.fold})
         idx = [i for i, k in enumerate(dataset.kids) if k in kids]
         subset = Subset(dataset, idx)
         print(f"[dump] {args.fold} split: {len(idx)} stars")
@@ -275,7 +278,8 @@ def main():
         **{f"mask__{m}": mask[m].astype(bool) for m in mods if m in mask},
     )
     if args.save_per_modality:
-        for m in mods:
+        for m in shared:  # includes "astrometry" for aux_as_modality runs
+            save.setdefault(f"mask__{m}", mask[m].astype(bool))
             if m in shared:
                 save[f"shared__{m}"] = shared[m].astype(np.float32)
                 if not args.no_residual:

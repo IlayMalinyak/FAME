@@ -21,7 +21,6 @@ An optional residual supervision term (same as Supervised / JEPA) keeps
 Pair handling: if more than two modalities are present, the duality + cov
 terms are averaged over all unordered pairs.
 
-Spec reference: ``specs/prompts/fixes/alignment_v3_dual_stream_latents.md``
 (this loss is loss-agnostic to the backbone — works with v1/v2/v2.1/v3).
 """
 from __future__ import annotations

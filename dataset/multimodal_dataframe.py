@@ -23,6 +23,10 @@ import json
 from pathlib import Path
 from typing import Optional, List, Dict, Tuple, Union
 import warnings
+import sys
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from util.kepler_header import realign_kepler_header
+from util.paths import FAME_DATA
 os.system("pip install astroquery")
 from astropy.coordinates import SkyCoord
 from astropy import units as u
@@ -35,7 +39,7 @@ DataFrame = pd.DataFrame
 
 def get_dfs(
     min_modalities: int = 1,
-    cache_dir: str = '/home/ilay.kamai/work/multimodal',
+    cache_dir: str = f'{FAME_DATA}/multimodal',
     use_cache: bool = False,
     rebuild_crossmatch: bool = False
 ) -> DataFrame:
@@ -56,7 +60,7 @@ def get_dfs(
     min_modalities : int, default=1
         Minimum number of modalities required per object.
         Objects with fewer modalities will be filtered out.
-    cache_dir : str, default='/home/ilay.kamai/work/multimodal'
+    cache_dir : str, default $FAME_DATA/multimodal
         Directory for cached files (crossmatch tables and final dataframe)
     use_cache : bool, default=False
         If True, load cached multimodal dataframe if available.
@@ -190,14 +194,14 @@ def _load_kepler_df() -> DataFrame:
                  ra, dec, distance, kmag, kmag_abs
     """
     print("  Loading base Kepler catalog...")
-    kepler_df = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/all_kepler_samples.csv')
+    kepler_df = pd.read_csv(f'{FAME_DATA}/lightPred/tables/all_kepler_samples.csv')
 
     print("  Merging with Berger catalog (stellar parameters)...")
-    berger_cat = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/berger_catalog_full.csv')
+    berger_cat = pd.read_csv(f'{FAME_DATA}/lightPred/tables/berger_catalog_full.csv')
     kepler_df = kepler_df.merge(berger_cat[['KID', 'Teff', 'logg', 'FeH']], on='KID', how='left')
 
     print("  Merging with Godoy-Rivera catalog (Gaia IDs, distance, coordinates)...")
-    godoy_rivera = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/GodoyRivera25_TableA1.csv')
+    godoy_rivera = pd.read_csv(f'{FAME_DATA}/lightPred/tables/GodoyRivera25_TableA1.csv')
     godoy_rivera.rename(columns={
         'logg_gspspec_calibrated': 'logg_gaia',
         'mh_gspspec_calibrated': 'feh_gaia',
@@ -216,7 +220,8 @@ def _load_kepler_df() -> DataFrame:
     )
 
     print("  Merging with Kepler DR25 metadata (magnitudes)...")
-    kepler_meta = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/kepler_dr25_meta_data.csv')
+    # header columns (KMAG, RA_OBJ, DEC_OBJ) are on the wrong row for ~half the stars; see util/kepler_header.py
+    kepler_meta = realign_kepler_header(pd.read_csv(f'{FAME_DATA}/lightPred/tables/kepler_dr25_meta_data.csv'))
     kepler_df = kepler_df.merge(kepler_meta[['KID', 'KMAG', 'RA_OBJ', 'DEC_OBJ']], on='KID', how='left')
 
     # Calculate absolute magnitude
@@ -238,7 +243,7 @@ def _load_kepler_df() -> DataFrame:
 
     # Construct file paths
     kepler_df['kepler_path'] = kepler_df['KID'].apply(
-        lambda x: f'/home/ilay.kamai/work/lightPred/data/raw_npy/{int(x)}.npy'
+        lambda x: f'{FAME_DATA}/lightPred/data/raw_npy/{int(x)}.npy'
     )
 
     # Filter to only rows with valid Gaia IDs
@@ -271,8 +276,7 @@ def _load_tess_df() -> DataFrame:
         - tess_paths contains a JSON string of list of dicts:
           [{'path': str, 'idx': int, 'sector': int}, ...]
     """
-    index_path = '/home/ilay.kamai/work/tess/catalogs/tess_hdf5_index_enriched.csv'
-    # index_path = '/home/ilay.kamai/work/tess/catalogs/tess_df_cached.pkl'
+    index_path = f'{FAME_DATA}/tess/catalogs/tess_hdf5_index_enriched.csv'
     
     print(f"  Loading TESS HDF5 index from {index_path}...")
     
@@ -345,8 +349,8 @@ def _load_lamost_df() -> DataFrame:
                  ra, dec, observation_index, total_observations
     """
     print("  Loading LAMOST catalog...")
-    lamost_df = pd.read_parquet('/home/ilay.kamai/work/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
-    gaia_lamost_df = pd.read_csv('/home/ilay.kamai/work/lamost/lamost_dr8_afgkm_teff_3000_7500_gaia_dr3.csv')
+    lamost_df = pd.read_parquet(f'{FAME_DATA}/lamost/lamost_afgkm_teff_3000_7500_catalog_updated_twins.parquet')
+    gaia_lamost_df = pd.read_csv(f'{FAME_DATA}/lamost/lamost_dr8_afgkm_teff_3000_7500_gaia_dr3.csv')
     if 'gaia_source_id' in gaia_lamost_df.columns:
         gaia_lamost_df['gaia_source_id'] = gaia_lamost_df['gaia_source_id'].astype('Int64')
     lamost_df = lamost_df.merge(gaia_lamost_df, on='obsid', suffixes=('', '_gaia'))
@@ -361,7 +365,7 @@ def _load_lamost_df() -> DataFrame:
     # Construct file paths
     print("  Constructing LAMOST file paths...")
     lamost_df['lamost_path'] = lamost_df['obsid'].apply(
-        lambda x: f'/home/ilay.kamai/work/lamost/data/{str(x)[:4]}/{x}.fits'
+        lambda x: f'{FAME_DATA}/lamost/data/{str(x)[:4]}/{x}.fits'
     )
     
     # Select and order final columns
@@ -397,8 +401,8 @@ def _load_galah_df() -> DataFrame:
     import h5py
     import glob
 
-    cat_path = '/home/ilay.kamai/work/galah/data/galah_dr4_allstar_240705.fits'
-    hdf5_dir = '/home/ilay.kamai/work/galah/data/hdf5'
+    cat_path = f'{FAME_DATA}/galah/data/galah_dr4_allstar_240705.fits'
+    hdf5_dir = f'{FAME_DATA}/galah/data/hdf5'
 
     print("  Loading GALAH DR4 ALLSTAR catalog...")
     with astro_fits.open(cat_path) as hdul:
@@ -490,7 +494,7 @@ def _load_apogee_df(filter=False) -> DataFrame:
     # 2. Normalize column names (TEFF -> teff, etc.)
     # 3. Construct file paths
     # 4. Perform Gaia cross-match via coordinates
-    apogee_catalog = pd.read_csv('/home/ilay.kamai/work/apogee/allStar-dr17-synspec_rev1.csv')
+    apogee_catalog = pd.read_csv(f'{FAME_DATA}/apogee/allStar-dr17-synspec_rev1.csv')
     apogee_catalog = apogee_catalog[apogee_catalog['SNR'] > 0]
     apogee_catalog = apogee_catalog[(apogee_catalog['TEFF'] <= 7500) & (apogee_catalog['TEFF'] >= 3000)]
     apogee_catalog['APOGEE_ID'] = apogee_catalog['APOGEE_ID'].apply(
@@ -503,13 +507,13 @@ def _load_apogee_df(filter=False) -> DataFrame:
     apogee_catalog['gaia_source_id'] = apogee_catalog['gaia_source_id'].astype('Int64')
 
     apogee_catalog['apogee_path'] = apogee_catalog['apogee_id'].apply(
-                                    lambda x: f"/home/ilay.kamai/work/apogee/data/aspcapStar-dr17-{x}.fits"
+                                    lambda x: f"{FAME_DATA}/apogee/data/aspcapStar-dr17-{x}.fits"
                                      )
     
     if filter:
         print("Filtering for existing spectra files...")
         def file_exists(apogee_id):
-            spectra_filename = f"/home/ilay.kamai/work/apogee/data/aspcapStar-dr17-{apogee_id}.fits"
+            spectra_filename = f"{FAME_DATA}/apogee/data/aspcapStar-dr17-{apogee_id}.fits"
             return os.path.exists(spectra_filename)
     # Create boolean mask for existing files
         file_exists_mask = apogee_catalog['APOGEE_ID'].apply(file_exists)
@@ -797,34 +801,6 @@ def _merge_modalities(
     cols_to_drop = [col for col in merged.columns if any(
         col.endswith(suffix) for suffix in ['_kepler', '_tess', '_lamost', '_apogee', '_galah', '_dup']
     )]
-    # Keep original separated columns if needed? No, user wants single dataframe.
-    # But wait, original code kept 'teff_kepler' etc?
-    # Original code: 
-    # cols_to_drop = [col for col in merged.columns if any(
-    #    col.endswith(suffix) for suffix in ['_kepler', '_tess', '_lamost', '_apogee', '_dup']
-    # )]
-    # This effectively dropped ALL source-specific columns!
-    # Checking `_load_kepler_df`, it renames `teff` to `teff_kepler`.
-    # So if we drop `teff_kepler`, we lose the source info.
-    # But `get_dfs` return docstring says: "Parameters: teff, logg, feh, prot" AND "teff, logg, feh, prot"
-    # It does NOT explicitly list `teff_kepler`.
-    # HOWEVER, valid columns list in `get_dfs` docstring is just a summary.
-    # Let's look at `_load_kepler_df` again. It returns `teff_kepler` etc.
-    # If `_merge_modalities` drops them, we only have `teff`.
-    # Let's safely drop ONLY the `ra_`, `dec_` and `dup` columns, and maybe we should keep the source parameters if they were valuable?
-    # The original code dropped ALL of them: 
-    # `cols_to_drop = [col for col in merged.columns if any(col.endswith(suffix) ...)]`
-    # So I will replicate that behavior for consistency, assuming the specific source params are not required or are redundant.
-    # Wait, in `_load_kepler_df` at line 248:
-    # `kepler_df.rename(columns={'teff':'teff_kepler', ...}, inplace=True)`
-    # So `teff` column does NOT exist in `kepler_df` coming into merge. `teff_kepler` exists.
-    # Then in `merge_modalities`: `merged['teff'] = ... fillna(...)` creates `teff`.
-    # Then `cols_to_drop` drops `teff_kepler`.
-    # This seems correct for creating a unified view.
-    
-    # But I must be careful NOT to drop 'kepler_path', 'tess_paths', etc. which do NOT end with `_kepler` (they contain it).
-    # `endswith('_kepler')` matches `teff_kepler` but NOT `kepler_path`. Correct.
-    
     merged = merged.drop(columns=cols_to_drop)
     print('merged columns : ', merged.columns)
 
@@ -1077,17 +1053,17 @@ def _get_prot_dfs() -> List[DataFrame]:
     list of pd.DataFrame
         List of dataframes with 'KID', 'Prot', 'Prot_ref' columns
     """
-    lightpred_df = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv')
+    lightpred_df = pd.read_csv(f'{FAME_DATA}/lightPred/tables/kepler_predictions_clean_seg_0_1_2_median.csv')
     lightpred_df['Prot_ref'] = 'lightpred'
     lightpred_df.rename(columns={'predicted period': 'Prot'}, inplace=True)
 
-    santos_df = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/santos_periods_19_21.csv')
+    santos_df = pd.read_csv(f'{FAME_DATA}/lightPred/tables/santos_periods_19_21.csv')
     santos_df['Prot_ref'] = 'santos'
 
-    mcq14_df = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/Table_1_Periodic.txt')
+    mcq14_df = pd.read_csv(f'{FAME_DATA}/lightPred/tables/Table_1_Periodic.txt')
     mcq14_df['Prot_ref'] = 'mcq14'
 
-    reinhold_df = pd.read_csv('/home/ilay.kamai/work/lightPred/tables/reinhold2023.csv')
+    reinhold_df = pd.read_csv(f'{FAME_DATA}/lightPred/tables/reinhold2023.csv')
     reinhold_df['Prot_ref'] = 'reinhold'
 
     return [lightpred_df, santos_df, mcq14_df, reinhold_df]

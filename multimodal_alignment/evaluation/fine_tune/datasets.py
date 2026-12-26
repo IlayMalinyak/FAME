@@ -25,9 +25,11 @@ from pathlib import Path
 import os
 import numpy as np
 import pandas as pd
+from util.paths import FAME_OUT
 
-LABELED_DIR = Path("/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labeled_datasets")
-LEGACY_DIR = Path("/home/ilay.kamai/work/MultiDESA/multimodal_alignment/labels")
+_REPO = Path(FAME_OUT)
+LABELED_DIR = _REPO / "multimodal_alignment/labeled_datasets"
+LEGACY_DIR = _REPO / "multimodal_alignment/labels"
 
 
 def atomic_savez(path, **arrays) -> None:
@@ -53,7 +55,9 @@ def atomic_savez(path, **arrays) -> None:
             tmp.unlink()
 
 
-_AGE_PATH = LABELED_DIR / "ages_dataset_reliable.parquet"
+# FAME_AGES_DIR: directory of the ages_dataset*.parquet tables (the paper used the Kepler-gyro version).
+_AGES_DIR = Path(os.environ.get("FAME_AGES_DIR", LABELED_DIR))
+_AGE_PATH = _AGES_DIR / "ages_dataset_reliable.parquet"
 _BIN_PATH = LABELED_DIR / "binaries_dataset.parquet"
 # `INCLINATION_LABELS_PATH` env var lets sbatches swap in the relaxed-vsini
 # dataset (apogee>=5, galah>=4 -> ~10k stars) without code edits. Default
@@ -160,7 +164,7 @@ def load_logprot(star_ids: np.ndarray) -> dict:
     young-cluster regimes. Reads the FULL ages_dataset (not the _reliable
     subset) so the young chronoflow/bouma rotators are retained.
     """
-    full_path = LABELED_DIR / "ages_dataset.parquet"
+    full_path = _AGES_DIR / "ages_dataset.parquet"
     path = full_path if full_path.exists() else _AGE_PATH
     df = pd.read_parquet(
         path,

@@ -40,8 +40,9 @@ sys.path.insert(0, str(REPO))
 from multimodal_alignment.evaluation.fine_tune.datasets import (  # noqa: E402
     load_gaia_aux, load_kinematics_aux,
 )
+from util.paths import FAME_DATA
 
-MASTER_PATH = "/home/ilay.kamai/work/multimodal/multimodal_df_min2.parquet"
+MASTER_PATH = f"{FAME_DATA}/multimodal/multimodal_df_min2.parquet"
 TRAIN_SPLIT = REPO / "multimodal_alignment" / "splits" / "multimodal_train.txt"
 OUT_PATH = REPO / "multimodal_alignment" / "labeled_datasets" / "aux_stats.npz"
 
@@ -80,6 +81,10 @@ def main() -> None:
         ids_df = pd.read_parquet(args.master, columns=["gaia_source_id"])
         train_ids = (ids_df["gaia_source_id"].dropna()
                      .drop_duplicates().to_numpy().astype(np.int64))
+    elif args.ids == "sky_train":   # leak-free retrain: the alignment TRAIN stars of $FAME_SKY_SPLIT only
+        import os
+        a = pd.read_parquet(f"{os.environ['FAME_SKY_SPLIT']}/align_stars.parquet", columns=["gaia_source_id", "side"])
+        train_ids = a.gaia_source_id[a.side == "train"].dropna().drop_duplicates().to_numpy().astype(np.int64)
     else:
         print(f"Loading id list from {args.ids} ...")
         train_ids = np.loadtxt(args.ids, dtype=np.int64)

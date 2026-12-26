@@ -29,7 +29,7 @@ import numpy as np
 import torch
 
 
-def ridge_loocv_torch(Xtr, ytr, Xte, alphas, device="cuda"):
+def ridge_loocv_torch(Xtr, ytr, Xte, alphas, device="cuda", col_scale=None):
     """Ridge, alpha by exact LOO. Returns test predictions as a numpy array.
 
     Mirrors ridge_loocv(): standardise on the TRAIN moments, one SVD, closed-form
@@ -46,6 +46,9 @@ def ridge_loocv_torch(Xtr, ytr, Xte, alphas, device="cuda"):
     sd = torch.where(sd < 1e-8, torch.ones_like(sd), sd)
     Xs = (Xtr - mu) / sd
     Xt = (Xte - mu) / sd
+    if col_scale is not None:              # per-column weight after standardising (block-scaled concatenation)
+        c = torch.as_tensor(np.asarray(col_scale), dtype=torch.float64, device=dev)
+        Xs, Xt = Xs * c, Xt * c
     ym = ytr.mean()
     yc = ytr - ym
 
@@ -118,3 +121,47 @@ def make_ridge(device: str):
         return ridge_loocv
     return lambda Xtr, ytr, Xte, alphas: ridge_loocv_torch(
         Xtr, ytr, Xte, alphas, device)
+
+
+def ridge_loocv_torch_eigh(Xtr, ytr, Xte, alphas, device="cuda", col_scale=None):
+    """ridge_loocv_torch with the SVD replaced by eigh of the smaller Gram side (same U, s up to rounding).
+    Exists because torch's GPU SVD of a 20,000 x 15,000 design takes minutes; eigh takes seconds."""
+    dev = torch.device(device)
+    Xtr = torch.as_tensor(np.ascontiguousarray(Xtr), dtype=torch.float64, device=dev)
+    Xte = torch.as_tensor(np.ascontiguousarray(Xte), dtype=torch.float64, device=dev)
+    ytr = torch.as_tensor(np.ascontiguousarray(ytr), dtype=torch.float64, device=dev)
+    al = torch.as_tensor(np.asarray(alphas), dtype=torch.float64, device=dev)
+    mu = Xtr.mean(0)
+    sd = Xtr.std(0, correction=0)
+    sd = torch.where(sd < 1e-8, torch.ones_like(sd), sd)
+    Xs = (Xtr - mu) / sd
+    Xt = (Xte - mu) / sd
+    if col_scale is not None:
+        c = torch.as_tensor(np.asarray(col_scale), dtype=torch.float64, device=dev)
+        Xs, Xt = Xs * c, Xt * c
+    ym = ytr.mean()
+    yc = ytr - ym
+    n, p = Xs.shape
+    if n <= p:
+        s2, U = torch.linalg.eigh(Xs @ Xs.T)
+        keep = s2 > s2.max() * 1e-12
+        s2, U = s2[keep], U[:, keep]
+        G = Xt @ Xs.T                                      # test predictions via the dual: Xt Xs^T U diag(1/(s2+a)) U^T y
+    else:
+        s2, V = torch.linalg.eigh(Xs.T @ Xs)
+        keep = s2 > s2.max() * 1e-12
+        s2, V = s2[keep], V[:, keep]
+        U = (Xs @ V) / torch.sqrt(s2)
+        G = None
+    Uty = U.T @ yc
+    U2 = U ** 2
+    f = s2[None, :] / (s2[None, :] + al[:, None])
+    yhat = (f * Uty[None, :]) @ U.T
+    h = f @ U2.T
+    err = (((yc[None, :] - yhat) / (1.0 - h)) ** 2).mean(dim=1)
+    bad = f.sum(dim=1) > 0.5 * yc.numel()
+    err = torch.where(bad | ~torch.isfinite(err), torch.full_like(err, float("inf")), err)
+    best_a = al[-1] if bool(torch.isinf(err).all()) else al[int(torch.argmin(err))]
+    coef = U @ (Uty / (s2 + best_a))
+    pred = G @ coef if G is not None else Xt @ (V @ (torch.sqrt(s2) / (s2 + best_a) * Uty))
+    return (pred + ym).cpu().numpy()

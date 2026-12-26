@@ -45,11 +45,14 @@ from nn.utils import init_model, load_checkpoints_ddp, load_scheduler
 from nn.scheduler import WarmupScheduler
 from nn.optim import QuantileLoss, CQR
 from util.utils import *
+from util.sky_split import sky_frames, ENV as SKY_ENV
+from util.kepler_header import realign_kepler_header
 from util.scalars import *
 from util.plot_training import run_training_diagnostics
 from util.plot_transform_steps import plot_real_lightcurve_transforms
 from postprocess.unimodal import postprocess_lightcurve
 from src.kepler_analysis_utils import run_analysis_pipeline
+from util.paths import FAME_DATA, FAME_OUT, REPO, load_yaml
 
 MODELS = {'DoubleInputRegressor': DoubleInputRegressor,
  'ContrastiveViT': ContrastiveViT, 'ACFContrastiveViT': ACFContrastiveViT,
@@ -58,9 +61,9 @@ MODELS = {'DoubleInputRegressor': DoubleInputRegressor,
 # BOUNDS = {"MAX_PROT": 70, "MIN_PROT": 0, "MAX_LOGG" : 5.0, "MIN_LOGG" : 0,
 #         "MAX_TMAG_ABS": 10, "MIN_TMAG_ABS": -7, "MAX_KMAG_ABS": 10, "MIN_KMAG_ABS": -7}
 
-def generate_transformation_plots(num_samples=5, npy_path='/home/ilay.kamai/work/lightPred/data/raw_npy/', 
-                                 df_path='/home/ilay.kamai/work/lightPred/tables/all_kepler_samples.csv',
-                                 output_dir='/home/ilay.kamai/work/MultiDESA/images/', 
+def generate_transformation_plots(num_samples=5, npy_path=f'{FAME_DATA}/lightPred/data/raw_npy/', 
+                                 df_path=f'{FAME_DATA}/lightPred/tables/all_kepler_samples.csv',
+                                 output_dir=f'{FAME_OUT}/images/', 
                                  random_seed=42):
     """
     Generate transformation plots for random light curves from the dataset.
@@ -271,8 +274,8 @@ def consistency_merge_prot(dataframes, target_df, tolerance=0.2, min_sources=2):
 
 def get_prot_dfs():
     tables_root = _resolve_kepler_path(
-        '/home/ilay.kamai/work/lightPred/tables',
-        '/home/ilay.kamai/work/lightPred/tables',
+        f'{FAME_DATA}/lightPred/tables',
+        f'{FAME_DATA}/lightPred/tables',
     )
     lightpred_df = pd.read_csv(os.path.join(tables_root, 'kepler_predictions_clean_seg_0_1_2_median.csv'))
     lightpred_df['Prot_ref'] = 'lightpred'
@@ -460,21 +463,25 @@ def get_dfs(filter_df=True, n_samples=None, prot_transform='bounds',
             activity_proxy_catalog_path=None, population_filter=None,
             core_prot_path=None, core_prot_test_frac=0.5, core_prot_seed=1234,
             core_prot_max_days=70.0,
+            train_frac=1.0,
             prot_label_path=None, prot_label_col='adopted_Prot',
             prot_label_ci_col='CI80_rel', prot_label_max_ci=0.4):
-    # Path fallbacks: cluster mount /home/ilay.kamai/* vs login /home/ilay.kamai/*.
     kepler_hdf5 = _resolve_kepler_path(
-        '/home/ilay.kamai/work/kepler/tables/kepler_hdf5.csv',
-        '/home/ilay.kamai/work/kepler/tables/kepler_hdf5.csv',
-        '/home/ilay.kamai/work/lightPred/tables/kepler_dr25_meta_data.csv',
+        f'{FAME_DATA}/kepler/tables/kepler_hdf5.csv',
+        f'{FAME_DATA}/kepler/tables/kepler_hdf5.csv',
+        f'{FAME_DATA}/lightPred/tables/kepler_dr25_meta_data.csv',
     )
     kepler_df = pd.read_csv(kepler_hdf5)
     print(f"[get_dfs] base table: {kepler_hdf5} ({len(kepler_df)} rows)")
+    # header columns (KMAG -> kmag_abs label) are on the wrong row for ~half the stars; see util/kepler_header.py
+    _meta = _resolve_kepler_path(f'{FAME_DATA}/lightPred/tables/kepler_dr25_meta_data.csv')
+    kepler_df = realign_kepler_header(
+        kepler_df, pd.read_csv(_meta, low_memory=False) if _meta and _meta != kepler_hdf5 else None)
     kepler_df['ID'] = kepler_df['KID']
 
     tables_root = _resolve_kepler_path(
-        '/home/ilay.kamai/work/lightPred/tables',
-        '/home/ilay.kamai/work/lightPred/tables',
+        f'{FAME_DATA}/lightPred/tables',
+        f'{FAME_DATA}/lightPred/tables',
     )
     berger_cat = pd.read_csv(os.path.join(tables_root, 'berger_catalog_full.csv'))
     godoy_rivera = pd.read_csv(os.path.join(tables_root, 'GodoyRivera25_TableA1.csv'))
@@ -483,8 +490,8 @@ def get_dfs(filter_df=True, n_samples=None, prot_transform='bounds',
     'Teff_gspspec': 'Teff', 'KIC':'KID'}, inplace=True)
 
     activity_path = _resolve_kepler_path(
-        '/home/ilay.kamai/work/logs/activity_proxies/proxies_full_dist.csv',
-        '/home/ilay.kamai/work/logs/activity_proxies/proxies_full_dist.csv',
+        f'{FAME_DATA}/logs/activity_proxies/proxies_full_dist.csv',
+        f'{FAME_DATA}/logs/activity_proxies/proxies_full_dist.csv',
     )
     kepler_df = kepler_df.merge(berger_cat[['KID', 'Teff', 'logg', 'FeH']], on='KID', how='left')
     _gr_cols = ['KID', 'target_var_class', 'distance']
@@ -572,8 +579,8 @@ def get_dfs(filter_df=True, n_samples=None, prot_transform='bounds',
             priority=('santos', 'mcq14', 'lightpred', 'reinhold'),
         )
         lspeak_cache = _resolve_kepler_path(
-            '/home/ilay.kamai/work/lightPred/tables/prot_lspeak_cache.csv',
-            '/home/ilay.kamai/work/lightPred/tables/prot_lspeak_cache.csv',
+            f'{FAME_DATA}/lightPred/tables/prot_lspeak_cache.csv',
+            f'{FAME_DATA}/lightPred/tables/prot_lspeak_cache.csv',
         )
         kepler_df = attach_lspeak(kepler_df, lspeak_cache)
         kepler_df = assign_prot_tier(kepler_df)
@@ -652,17 +659,17 @@ def get_dfs(filter_df=True, n_samples=None, prot_transform='bounds',
     plt.hist(kepler_df['logg'])
     plt.xlabel('logg')
     plt.ylabel('pdf')
-    plt.savefig('/home/ilay.kamai/work/MultiDESA/images/logg_hist.png')
+    plt.savefig(f'{FAME_OUT}/images/logg_hist.png')
     plt.close()
     plt.hist(kepler_df['Prot'])
     plt.xlabel('Prot')
     plt.ylabel('pdf')
-    plt.savefig('/home/ilay.kamai/work/MultiDESA/images/Prot_hist.png')
+    plt.savefig(f'{FAME_OUT}/images/Prot_hist.png')
     plt.close()
     plt.hist(kepler_df['kmag_abs'])
     plt.xlabel('kmag_abs')
     plt.ylabel('pdf')
-    plt.savefig('/home/ilay.kamai/work/MultiDESA/images/kmag_abs_hist.png')
+    plt.savefig(f'{FAME_OUT}/images/kmag_abs_hist.png')
     plt.close()
 
     if kepler_df['is_core_giant'].any():
@@ -673,14 +680,24 @@ def get_dfs(filter_df=True, n_samples=None, prot_transform='bounds',
         core_train_df = kepler_df[is_ctr]
         core_test_df = kepler_df[is_cte]
         rest_df = kepler_df[~(is_ctr | is_cte)]
+        if os.environ.get(SKY_ENV):
+            raise NotImplementedError("core-rotation giants are forced into train/test by a random draw; "
+                                      "not supported with the sky split")
         train_df, test_df = train_test_split(rest_df, test_size=0.2, random_state=1234)
         val_df, test_df = train_test_split(test_df, test_size=0.5, random_state=1234)
         train_df = pd.concat([train_df, core_train_df])
         test_df = pd.concat([test_df, core_test_df])
         print(f"[get_dfs] core giants forced into splits: train+{len(core_train_df)} test+{len(core_test_df)}")
     else:
-        train_df, test_df = train_test_split(kepler_df, test_size=0.2, random_state=1234)
-        val_df, test_df = train_test_split(test_df, test_size=0.5, random_state=1234)
+        _sky = sky_frames(kepler_df, 'kepler', 'KID')
+        if _sky is not None:
+            train_df, val_df, test_df = _sky
+        else:
+            train_df, test_df = train_test_split(kepler_df, test_size=0.2, random_state=1234)
+            val_df, test_df = train_test_split(test_df, test_size=0.5, random_state=1234)
+    if train_frac < 1.0:   # data-size sweep: seeded subset of the training split, val/test unchanged
+        n0 = len(train_df); train_df = train_df.sample(frac=float(train_frac), random_state=1234)
+        print(f"[get_dfs] train_frac={train_frac}: training split {n0} -> {len(train_df)} rows (val/test unchanged)")
     return train_df, val_df, test_df, cls_dict
 
 
@@ -817,11 +834,11 @@ def get_model(args, args_dir):
     using_vicreg = args.ssl_method == 'vicreg'
 
     if 'ContrastiveViT' in args.model_name:
-        model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[f'{args.model_name}'])
+        model_args = Container(**load_yaml(args_dir)[f'{args.model_name}'])
         assert model_args.meta_dim == len(args.meta_labels), 'inconsistent meta dims'
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         if 'ACF' in args.model_name:
-            cnn_args = Container(**yaml.safe_load(open(args_dir, 'r'))['CNNEncoder'])
+            cnn_args = Container(**load_yaml(args_dir)['CNNEncoder'])
             model = MODELS[args.model_name](model_args, transformer_args=conformer_args, cnn_args=cnn_args)
         else:
             model = MODELS[args.model_name](model_args, transformer_args=conformer_args)
@@ -831,7 +848,7 @@ def get_model(args, args_dir):
         return model, model_args
 
     elif args.model_name == 'MambaConformerSimSiam':
-        model_args = Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
+        model_args = Container(**load_yaml(args_dir)[args.model_name])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
@@ -839,26 +856,26 @@ def get_model(args, args_dir):
         model = init_model(model, model_args)
 
     elif args.model_name == 'ChronosLC':
-        model_args_dict = yaml.safe_load(open(args_dir, 'r'))[args.model_name]
+        model_args_dict = load_yaml(args_dir)[args.model_name]
         model_args = Container(**model_args_dict)
         backbone = Chronos2LightCurveEncoder(model_args)
         model = MultiTaskSimSiam(backbone, model_args)
         return model, {'model_args': model_args.__dict__}
 
     elif args.model_name == 'ChronosForecast':
-        model_args_dict = yaml.safe_load(open(args_dir, 'r'))[args.model_name]
+        model_args_dict = load_yaml(args_dir)[args.model_name]
         model_args = Container(**model_args_dict)
         model = ChronosForecastModel(model_args)
         return model, {'model_args': model_args.__dict__}
 
     elif args.model_name == 'DoubleInputRegressor':
-        model_args =  Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
+        model_args =  Container(**load_yaml(args_dir)[args.model_name])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
-        cnn_args = Container(**yaml.safe_load(open(args_dir, 'r'))['CNNEncoder'])
-        astroconf_args = Container(**yaml.safe_load(open(args_dir, 'r'))['AstroConformer'])
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        cnn_args = Container(**load_yaml(args_dir)['CNNEncoder'])
+        astroconf_args = Container(**load_yaml(args_dir)['AstroConformer'])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         light_encoder1 = CNNEncoder(cnn_args)
         light_encoder2 = Astroconformer(astroconf_args)
         light_encoder2 = init_model(light_encoder2, astroconf_args)
@@ -875,7 +892,7 @@ def get_model(args, args_dir):
             model = MultiTaskVicReg(backbone, model_args)
         elif ssl_method == 'dualformer':
             # Load DualFormer-specific config
-            dualformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['DualFormerLC'])
+            dualformer_args = Container(**load_yaml(args_dir)['DualFormerLC'])
             # Merge attributes from data-level `args` (e.g. meta_labels lives there,
             # not on the DoubleInputRegressor/MultiEncoder yaml block).
             for attr in ['prediction_labels', 'meta_labels', 'num_cls']:
@@ -892,8 +909,8 @@ def get_model(args, args_dir):
         model = init_model(model, model_args)
 
     elif args.model_name == 'MultiEncoder':
-        model_args =  Container(**yaml.safe_load(open(args_dir, 'r'))[args.model_name])
-        conformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Conformer'])
+        model_args =  Container(**load_yaml(args_dir)[args.model_name])
+        conformer_args = Container(**load_yaml(args_dir)['Conformer'])
         if args.cls_idx != 'None':
             if len(args.prediction_labels) > args.cls_idx:
                 model_args.num_cls = len(args.cls_dict)
@@ -902,7 +919,7 @@ def get_model(args, args_dir):
         # Select model wrapper based on ssl_method for MultiEncoder too
         ssl_method = getattr(args, 'ssl_method', 'contrastive')
         if ssl_method == 'dualformer':
-            dualformer_args = Container(**yaml.safe_load(open(args_dir, 'r'))['DualFormerLC'])
+            dualformer_args = Container(**load_yaml(args_dir)['DualFormerLC'])
             for attr in ['prediction_labels', 'meta_labels', 'num_cls']:
                 if hasattr(model_args, attr) and not hasattr(dualformer_args, attr):
                     setattr(dualformer_args, attr, getattr(model_args, attr))
@@ -990,7 +1007,7 @@ def test_dataset_samples(dataset, num_iters=100):
         ax[1].set_title(f"ID: {info['ID']}")
         ax[1].legend()
         fig.suptitle(f"Sample {i}: {info['ID']}")
-        plt.savefig(f'/home/ilay.kamai/work/MultiDESA/images/kepler_{i}.png')
+        plt.savefig(f'{FAME_OUT}/images/kepler_{i}.png')
         plt.close()
 
 
@@ -1118,7 +1135,7 @@ if __name__ == "__main__":
     # Parse CLI arguments
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('config', nargs='?', default='/home/ilay.kamai/work/MultiDESA/configs/kepler.yaml',
+    parser.add_argument('config', nargs='?', default=f'{REPO}/configs/encoders/kepler_leakfree.yaml',
                         help='Path to config YAML file')
     parser.add_argument('--full_dataset', '--full-dataset', action='store_true',
                         help='Run inference on the full dataset (train+val+test) instead of just val+test')
@@ -1146,12 +1163,12 @@ if __name__ == "__main__":
     sliding_max_windows = cli_args.sliding_max_windows if cli_args.sliding_max_windows > 0 else None
     if sliding_window_mode:
         print(f"*** SLIDING-WINDOW MODE: split={sliding_split}, stride={sliding_stride_days}d ***")
-    if args_dir != '/home/ilay.kamai/work/MultiDESA/configs/kepler.yaml':
+    if args_dir != f'{REPO}/configs/encoders/kepler_leakfree.yaml':
         print(f"Using config from CLI: {args_dir}")
     if full_dataset_mode:
         print("*** FULL DATASET MODE: will run inference on train+val+test ***")
 
-    data_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Data'])
+    data_args = Container(**load_yaml(args_dir)['Data'])
     
     # If loading checkpoint, use its directory as log_dir
     if data_args.load_checkpoint and hasattr(data_args, 'checkpoint_path') and data_args.checkpoint_path:
@@ -1180,6 +1197,7 @@ if __name__ == "__main__":
         prot_label_col=getattr(data_args, 'prot_label_col', 'adopted_Prot'),
         prot_label_ci_col=getattr(data_args, 'prot_label_ci_col', 'CI80_rel'),
         prot_label_max_ci=getattr(data_args, 'prot_label_max_ci', 0.4),
+        train_frac=getattr(data_args, 'train_frac', 1.0),
     )
     cls_weight = torch.ones(len(cls_dict), device=local_rank)
     cls_weight[-1] = 0.01 # background class
@@ -1346,7 +1364,7 @@ if __name__ == "__main__":
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Number of parameters in model: {num_params}")
 
-    optim_args = Container(**yaml.safe_load(open(args_dir, 'r'))['Optimization'])
+    optim_args = Container(**load_yaml(args_dir)['Optimization'])
 
     if using_chronos_forecast:
         reg_loss_fn = None
@@ -1442,7 +1460,7 @@ if __name__ == "__main__":
     if data_args.load_checkpoint:
         mode = data_args.mode
         # Preserve current-run IO paths so they aren't clobbered by the stale paths
-        # baked into older complete_config.yaml files (e.g. /home/ilay.kamai vs /home/ilay.kamai).
+        # baked into older complete_config.yaml files.
         preserved = {
             'log_dir': data_args.log_dir,
             'npy_path': getattr(data_args, 'npy_path', None),
@@ -1777,7 +1795,7 @@ if __name__ == "__main__":
                 # SVD Analysis
                 try:
                     import sys
-                    sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                    sys.path.append(f'{REPO}/analysis')
                     from analyze_svd_features import run_svd_analysis
                     
                     run_svd_analysis(
@@ -1806,9 +1824,9 @@ if __name__ == "__main__":
                     import traceback
                     traceback.print_exc()
 
-                # Isotropy Analysis (SIGReg)
+                # Isotropy Analysis
                 try:
-                    sys.path.append('/home/ilay.kamai/work/MultiDESA/analysis')
+                    sys.path.append(f'{REPO}/analysis')
                     from analyze_isotropy import run_isotropy_analysis
                     
                     # We pass the Test dataloader. The function will also plot a reference Isotropic Gaussian.

@@ -27,7 +27,6 @@ An optional residual supervision term keeps ``r_i`` from collapsing to
 noise (same modality-specific label probes as Supervised). Default weight
 ``λ_res = 0.5``.
 
-Spec reference: ``specs/prompts/fixes/alignment_v2_shared_backbone.md``.
 """
 from __future__ import annotations
 

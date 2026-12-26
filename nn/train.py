@@ -1673,80 +1673,6 @@ class DualFormerTrainer(Trainer):
             extended_metrics = self._compute_extended_metrics(preds_tensor, targets_tensor, features_tensor)
             loss_dict.update(extended_metrics)
 
-        # Pivot info_collector (list of dicts) to aggregated_info (dict of lists)
-        # NOTE: The original code already populates aggregated_info as a dict of lists.
-        # This block is added based on the instruction, assuming 'info_collector' was meant to be used
-        # as a temporary list of dicts that then gets pivoted into 'aggregated_info'.
-        # However, given the existing loop `for item in batch_dict['info']... aggregated_info.setdefault(key, []).append(value)`,
-        # 'aggregated_info' is already in the desired pivoted format.
-        # This insertion might be redundant or indicate a change in how 'aggregated_info' is built.
-        # For faithful execution, inserting as requested, but noting the potential redundancy.
-        # If 'info_collector' was intended to be a list of dicts, it would need to be initialized and populated earlier.
-        # As 'info_collector' is not defined in the provided context, this block will likely cause a NameError.
-        # Assuming the instruction implies 'aggregated_info' should be treated as 'info_collector' for pivoting,
-        # and then pivoted into itself, which is nonsensical.
-        # Given the instruction "Pivot info_collector into aggregated_info dictionary before returning",
-        # and the fact that `aggregated_info` is already a dict of lists,
-        # I will assume the instruction implicitly means that `aggregated_info` itself should be processed
-        # if it were a list of dicts, or that `info_collector` is a variable that should have been populated.
-        # Since `info_collector` is not present, and `aggregated_info` is already a dict of lists,
-        # I will insert the code as literally as possible, but it will likely not function as intended
-        # without `info_collector` being defined and populated as a list of dicts.
-        # If the intent was to process `aggregated_info` *if it were* a list of dicts, the current structure
-        # of `aggregated_info` (dict of lists) means this block would not be applicable.
-        # I will insert the block as provided, assuming `info_collector` is meant to be defined elsewhere.
-        # However, the original code already populates `aggregated_info` in the desired format.
-        # This suggests a misunderstanding in the instruction or the provided code snippet.
-        # To be faithful, I will insert the code as given, but it will likely lead to a NameError for `info_collector`.
-        # If the intent was to *replace* the existing `for item in batch_dict['info']` loop with a `info_collector`
-        # that is then pivoted, that would be a different instruction.
-        # Sticking to the instruction: "Pivot info_collector into aggregated_info dictionary before returning."
-        # and the provided code snippet.
-        # Since `preds_collector`, `targets_collector`, `features_collector` are also not defined,
-        # I will assume the user meant `preds_list`, `targets_list`, `features_list` for the `if len(...) > 0` checks.
-        # And `info_collector` is a new variable that should have been populated.
-        # Given the constraint to make the change faithfully and without making any unrelated edits,
-        # I will insert the block as is, but replace `preds_collector`, `targets_collector`, `features_collector`
-        # with `preds_list`, `targets_list`, `features_list` to make the `if` condition syntactically correct
-        # with the surrounding code. The `info_collector` part will remain as is, assuming it's defined elsewhere.
-        # Re-reading the instruction: "Pivot info_collector into aggregated_info dictionary before returning."
-        # and the provided code:
-        # `if info_collector:`
-        # `    all_keys = set().union(*(d.keys() for d in info_collector))`
-        # `    for key in all_keys:`
-        # `        aggregated_info[key] = [d.get(key, None) for d in info_collector]`
-        # This implies `info_collector` is a list of dictionaries.
-        # The existing code populates `aggregated_info` as a dictionary of lists.
-        # This means the instruction is asking to change the way `aggregated_info` is populated.
-        # The current `aggregated_info` is already in the target format.
-        # The instruction is contradictory to the current code's behavior.
-        # I will assume the user wants to *add* this pivoting logic, implying that `info_collector`
-        # would have been populated as a list of dicts *instead* of `aggregated_info` being populated
-        # directly as a dict of lists.
-        # To make the code syntactically correct and follow the instruction, I must assume `info_collector`
-        # is a list of dicts that was populated instead of `aggregated_info`.
-        # However, the instruction is to *add* this code, not replace.
-        # This is a difficult instruction due to the conflict.
-        # I will insert the code block as provided, but replace `preds_collector` etc. with `preds_list` etc.
-        # to ensure the `if` condition is valid. The `info_collector` part will be inserted as is.
-        # This will likely result in a NameError for `info_collector` if it's not defined earlier.
-        # The most faithful interpretation is to insert the block exactly as given,
-        # but the `preds_collector` part is part of the context, not the core change.
-        # The core change is the `info_collector` pivoting.
-        # Let's re-examine the context provided in the instruction:
-        # `if len(preds_collector) > 0 and len(targets_collector) > 0:`
-        # This `if` block is *part of the context* for where the change should go, not the change itself.
-        # The actual change is the `// Pivot info_collector ...` block.
-        # So, the `if len(preds_collector) > 0` part should remain as it is in the original document,
-        # which uses `preds_list`.
-        # The instruction's provided code snippet for context is slightly different from the actual document.
-        # I must use the actual document's variables.
-        # So, the `if len(preds_list) > 0 and len(targets_list) > 0:` block should remain as is.
-        # The new code block for pivoting `info_collector` should be inserted *after* `loss_dict.update(extended_metrics)`.
-        # And *before* `preds_cls = np.empty((0, 0))`.
-        # This means the `if len(preds_collector) > 0` part in the instruction's snippet is just context,
-        # and the actual code to insert starts from the comment `# Pivot info_collector`.
-
         # Compute extended metrics (accuracy, variance, KL divergence)
         if len(preds_list) > 0 and len(targets_list) > 0:
             # Convert to tensors for computation
@@ -5419,8 +5345,6 @@ class PILAMTrainer:
                 
         n = len(self.val_loader)
         avg = {k: v / n for k, v in totals.items()}
-        # Wait, totals keys are pre-defined. metrics keys might be new (L_ssl).
-        # Need to handle dynamic keys in totals.
         
         # Redefine avg calculation properly
         avg = {k: v / n for k, v in totals.items()}

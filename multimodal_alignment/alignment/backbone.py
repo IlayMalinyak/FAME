@@ -3,8 +3,6 @@
 Re-mixes frozen per-modality encoder outputs through a small transformer that
 attends over the *present* modalities of each star. Each modality contributes
 one token; missing modalities are masked out of attention.
-
-Spec reference: ``specs/prompts/fixes/alignment_v2_shared_backbone.md``.
 """
 from __future__ import annotations
 
@@ -24,8 +22,7 @@ class BackboneConfig:
     is created from ``modality_dims``. A learnable per-modality embedding of
     size ``d_model`` is added to each token before the transformer.
 
-    ``mixing_scale`` (alignment v2.1, spec
-    ``specs/prompts/fixes/alignment_v2_1_constrained_mixing.md``) scales the
+    ``mixing_scale`` (alignment v2.1) scales the
     per-block residual contribution of attention and MLP. ``mixing_scale=1.0``
     reproduces v2 exactly; ``mixing_scale=0.0`` reduces the backbone to
     "input-projector + modality-embedding + final_norm" (T contributes nothing).
