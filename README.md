@@ -39,7 +39,7 @@ supervised model trained under the same schedule retains little ($0.08$ and $0.1
 
 ## Pretrained models
 
-Everything is on [`Ilayk/FAME`](https://huggingface.co/Ilayk/FAME):
+Everything is on [🤗 Hugging Face](https://huggingface.co/Ilayk/FAME):
 
 | folder | what |
 |---|---|
@@ -175,7 +175,7 @@ MIT. See [LICENSE](LICENSE).
 ```bibtex
 @inproceedings{kamai2027fame,
   title     = {{FAME}: Factorized Astronomical Multimodal Embeddings},
-  author    = {Kamai, Ilay and Perets, Hagai B.},
+  author    = {Kamai, Ilay and Perets, Hagai B. and Bronstein, Alex M.},
   booktitle = {International Conference on Learning Representations (ICLR)},
   year      = {2027}
 }
