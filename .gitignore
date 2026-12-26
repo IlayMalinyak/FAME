@@ -12,3 +12,4 @@ multimodal_alignment/logs/
 multimodal_alignment/plots/
 multimodal_alignment/splits/
 !figs/*.png
+!docs/static/images/*.png
