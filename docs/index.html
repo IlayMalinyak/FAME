@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FAME: Factorized Astronomical Multimodal Embeddings</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&family=JetBrains+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="static/css/style.css" />
+  <script>
+    MathJax = {
+      tex: {
+        inlineMath: [['\\(','\\)']],
+        displayMath: [['\\[','\\]']],
+        macros: {
+          Teff: 'T_{\\mathrm{eff}}',
+          Lsmooth: '\\mathcal{L}_{\\mathrm{smooth}}'
+        }
+      },
+      options: { skipHtmlTags: ['script','noscript','style','textarea','pre'] }
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js" id="MathJax-script" async></script>
+</head>
+<body>
+
+<!-- ── HERO ──────────────────────────────────────────────────────── -->
+<section class="hero">
+  <div class="container">
+    <h1>FAME</h1>
+    <p class="subtitle">Factorized Astronomical Multimodal Embeddings</p>
+
+    <p class="authors">
+      Ilay Kamai<sup>1*</sup> &nbsp;·&nbsp;
+      Hagai B. Perets<sup>1</sup> &nbsp;·&nbsp;
+      Alex M. Bronstein<sup>1,2</sup>
+    </p>
+    <p class="affiliations">
+      <sup>1</sup>Technion &nbsp;·&nbsp;
+      <sup>2</sup>Institute of Science and Technology Austria (ISTA)
+      <br/>
+      <sup>*</sup>Corresponding author:
+      <a href="mailto:ilay.kamai@campus.technion.ac.il" style="color:#64748b;">ilay.kamai@campus.technion.ac.il</a>
+      <br/>
+      ICLR 2027
+    </p>
+
+    <div class="badges">
+      <a class="badge badge-code" href="https://github.com/IlayMalinyak/FAME" target="_blank">
+        💻 Code
+      </a>
+      <a class="badge badge-hf" href="https://huggingface.co/Ilayk/FAME" target="_blank">
+        🤗 Models &amp; Data
+      </a>
+    </div>
+
+    <div class="teaser">
+      <img src="static/images/overview.png" alt="Six surveys observe the same stars; frozen encoders feed FAME, which outputs shared and residual tokens for downstream tasks" />
+      <p class="teaser-caption">
+        Six surveys observe overlapping sets of stars, each through a different instrument. Frozen per-survey
+        encoders turn each observation into a feature vector \(z_i\); FAME maps them, together with
+        <em>Gaia</em> astrometry, to a shared token \(s_i\) and a residual token \(r_i\) per modality.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ── ABSTRACT ──────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Abstract</h2>
+    <div class="abstract-box">
+      Stellar astrophysics observes the same stars through different instruments, across surveys with vastly
+      different noise, resolution, and coverage, and some key properties, like stellar age, are not measured by
+      any single one of them. Building a foundation model that combines these modalities therefore remains an
+      open challenge. We present FAME, a foundation model for stellar astrophysics that combines seven
+      modalities from six large-scale surveys via pretrained modality-specific encoders and a small alignment
+      module. FAME departs from classical multimodal alignment in two ways. Its latent space is factorized into
+      a shared and a residual subspace, so that aligning the modalities preserves what each one holds alone.
+      The shared subspace is trained with a joint-embedding objective extended by a graph-Laplacian penalty
+      over catalogued physical coordinates. Under frozen linear probing, FAME outperforms unaligned features,
+      is more label-efficient than a single-latent alignment baseline, and leads each of four existing
+      astrophysics foundation models on at least five of seven targets. Against a fully supervised model it is
+      more label-efficient on every label at small budgets, and on [Fe/H], age and activity at every budget;
+      when the surveys that measure activity or \(v\sin i\) are withheld, FAME still recovers them
+      (\(R^2=0.53\) and \(0.62\)), where a supervised model trained under the same schedule retains little
+      (\(0.08\) and \(0.16\)). Rare stellar populations are better decoded from the residual than from the
+      shared subspace, and the representation supports cross-modal spectral generation. To our knowledge, FAME
+      is the first stellar foundation model to combine time series, spectra and astrometry across seven
+      modalities at the million-star scale.
+    </div>
+  </div>
+</section>
+
+<!-- ── APPROACH ───────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Approach</h2>
+
+    <p>
+      FAME is a two-step model of about 1.0B parameters. The first step, which holds almost all of them, is a set
+      of <em>modality-specific encoders</em>, one per survey. Each trains on all of its own survey, millions of
+      stars in most cases, rather than only on the much smaller cross-match. The spectral encoders (LAMOST,
+      APOGEE, GALAH, <em>Gaia</em> XP) are patch transformers trained with masked reconstruction. The light-curve
+      encoders (Kepler, TESS) use a joint-embedding objective combined with a flow-matching forecaster. Each
+      encoder also predicts the catalogue labels its survey measures well. Two labels, stellar age and
+      chromospheric activity, enter no pretraining objective and serve as held-out tests throughout.
+    </p>
+    <p>
+      The second step is a small alignment module (about 8M parameters) over the frozen encoder features.
+      Classical alignment puts every modality into one shared latent. With seven modalities that latent becomes
+      a bottleneck, and much of what a survey measures cannot be predicted from any other survey. FAME
+      therefore splits its latent space into two streams.
+    </p>
+
+    <div class="fig-block">
+      <img src="static/images/architecture.png" alt="FAME alignment module with shared and residual streams" style="max-width:640px;" />
+      <p class="fig-caption">
+        <strong>The factorized alignment module.</strong> Each frozen encoder's feature vector \(z_i\) is
+        projected to a 256-d token and partly masked. The <strong>residual</strong> stream is a per-modality MLP
+        with no mixing across modalities; it regresses the modality's catalogue labels and reconstructs the masked
+        dimensions. The <strong>shared</strong> stream is a Perceiver-IO module that reads all tokens and returns a
+        64-d shared token per modality, with <em>Gaia</em> astrometry as a seventh modality.
+      </p>
+    </div>
+
+    <p>
+      The module is trained with
+    </p>
+    <div class="math-block">
+      \[
+      \mathcal{L} \;=\; \underbrace{\alpha\,\mathcal{L}_{\mathrm{JEPA}} + \mu\,\mathcal{L}_{\mathrm{var}}
+      + \nu\,\mathcal{L}_{\mathrm{cov}} + \lambda\,\Lsmooth}_{\text{shared stream}}
+      \;+\; \underbrace{\mathcal{L}_{\mathrm{res}} + \mathcal{L}_{\mathrm{recon}}}_{\text{residual stream}} .
+      \]
+    </div>
+    <p>
+      \(\mathcal{L}_{\mathrm{JEPA}}\) is a joint-embedding predictive loss. For every pair of modalities
+      \((i,j)\) observed for a star, a predictor \(g_j\) maps the shared token \(s_i\) to the token
+      \(\bar{s}_j\) that a slowly updated target copy of the module assigns to modality \(j\). One modality
+      predicts another, as in cross-prediction, but the target is a learned latent rather than raw features, so
+      the model is free to discard what cannot be predicted. \(\mathcal{L}_{\mathrm{var}}\) and
+      \(\mathcal{L}_{\mathrm{cov}}\) keep every shared dimension active and decorrelated.
+    </p>
+    <p>
+      The prediction term only ever compares modalities of the <em>same</em> star, so nothing ties together two
+      different stars with similar physics. \(\Lsmooth\) adds that link. It asks stars that are close in
+      catalogue \((\Teff, \log g)\) to have similar pooled shared tokens \(\bar{s}\):
+    </p>
+    <div class="math-block">
+      \[
+      \Lsmooth = \frac{1}{d_s}\,
+      \frac{\sum_{(a,b)}\tilde{w}_{ab}\,\lVert \bar{s}_a-\bar{s}_b\rVert^2}{\sum_{(a,b)}\tilde{w}_{ab}},
+      \qquad
+      \tilde{w}_{ab}=\frac{1}{q_a q_b}\exp\!\Big(-\frac{\lVert c_a-c_b\rVert^2}{2\varepsilon^2}\Big),
+      \]
+    </div>
+    <p>
+      where \(c_a\) is star \(a\)'s rescaled \((\Teff,\log g)\) and \(q_a\) is the density of training stars at
+      that point. Dividing by the density makes the penalty act uniformly over the HR diagram instead of
+      concentrating where the catalogue has most stars. In the continuum limit it is a Dirichlet energy, whose
+      minimisers under the variance constraint are Fourier modes on the parameter plane.
+    </p>
+  </div>
+</section>
+
+<!-- ── GEOMETRY ───────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>A Fourier Geometry in the Shared Space</h2>
+    <p>
+      Binning test stars by \(\Teff\) and averaging their shared tokens per bin gives one vector per bin. If the
+      shared token depended only on temperature <em>differences</em>, the Gram matrix of these vectors would be
+      Toeplitz and its eigenvectors would be sinusoids in \(\Teff\). In FAME the best Toeplitz approximation
+      explains \(R^2_{\mathrm{Toep}} = 0.95\) of the Gram matrix, and the leading eigenvectors are sinusoids
+      whose number of nodes equals the mode index.
+    </p>
+    <div class="fig-block">
+      <img src="static/images/symmetry.png" alt="Gram-matrix eigenmodes and principal-component curves of FAME's shared tokens" />
+      <p class="fig-caption">
+        <strong>Left:</strong> the Gram-matrix eigenmodes are sinusoids in \(\Teff\) whose node count matches the
+        mode index. <strong>Middle and right:</strong> successive principal-component pairs trace curves along which
+        \(\Teff\) runs monotonically, as predicted for a translation-symmetric representation.
+      </p>
+    </div>
+    <p>
+      This geometry comes mostly from the factorization. Without \(\Lsmooth\), FAME keeps
+      \(R^2_{\mathrm{Toep}} = 0.95\); an unfactorized model with a single latent reaches \(0.84\), and
+      \(0.82\) with \(\Lsmooth\). Without factorization, \(\Lsmooth\) is essential: it raises the participation
+      ratio of the latent from 15 to 35 and closes about half of the low-label gap to FAME. With factorization
+      most of this is already in place, and the term mainly smooths the dense regions of the HR diagram.
+      This is why we release both variants.
+    </p>
+  </div>
+</section>
+
+<!-- ── LABEL EFFICIENCY ───────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Label Efficiency</h2>
+    <p>
+      All probes are frozen ridge regressions on test stars from sky regions that no FAME component, encoders or
+      alignment module, has seen. We compare the full latent (shared and residual) against the unaligned encoder
+      features \(z_i\), an unfactorized model, and a 21M-parameter supervised transformer trained end-to-end on
+      the raw inputs.
+    </p>
+    <div class="fig-block">
+      <img src="static/images/ladder.png" alt="Linear-probe R^2 against label budget for FAME, ablations, unaligned features and a supervised model" />
+      <p class="fig-caption">
+        Linear probing of the full latent (1,792 dimensions) against label budget. Lines are means over three
+        training seeds and bands their range. Every aligned model is above the unaligned features \(z_i\) on every
+        label at every budget. At 50 labels FAME reaches \(0.70\), \(0.68\) and \(0.37\) on \(\Teff\),
+        \(\log g\) and [Fe/H], against \(0.37\), \(0.39\) and \(0.16\) for the unfactorized model. FAME leads the
+        supervised model at every budget on [Fe/H], age and activity.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ── FOUNDATION MODELS ──────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Comparison with Other Foundation Models</h2>
+    <p>
+      We compare FAME with four existing astrophysics foundation models: AION-1, the <em>Gaia</em> XP transformer
+      of Leung &amp; Bovy, SpecCLIP and DESA. Every comparison uses a frozen probe on identical stars and identical
+      targets. To test the effect of hybrid pretraining, we also trained FAME-SSL, pretrained in a fully
+      self-supervised way.
+    </p>
+
+    <table class="astro-table">
+      <caption>
+        \(R^2\) of FAME vs. AION-1 (large, its best size) under a frozen ridge probe. Age and activity (bold)
+        enter no pretraining objective of either model. AION-gaia is AION-1 with its <em>Gaia</em> inputs only,
+        its strongest configuration on these stars. Best per row in <strong>bold</strong>.
+      </caption>
+      <thead>
+        <tr>
+          <th>Target</th>
+          <th>FAME</th>
+          <th>FAME-SSL</th>
+          <th>AION-1</th>
+          <th>AION-gaia</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>activity</strong></td><td><strong>0.637</strong></td><td>0.575</td><td>0.358</td><td>0.450</td></tr>
+        <tr><td>log P<sub>rot</sub></td><td><strong>0.804</strong></td><td>0.733</td><td>0.402</td><td>0.456</td></tr>
+        <tr><td><em>v</em> sin <em>i</em></td><td><strong>0.807</strong></td><td>0.753</td><td>0.583</td><td>0.659</td></tr>
+        <tr><td>[Fe/H]</td><td><strong>0.893</strong></td><td>0.726</td><td>0.809</td><td>0.852</td></tr>
+        <tr><td><strong>age</strong></td><td><strong>0.768</strong></td><td>0.692</td><td>0.642</td><td>0.695</td></tr>
+        <tr><td>T<sub>eff</sub></td><td>0.960</td><td>0.927</td><td>0.965</td><td><strong>0.971</strong></td></tr>
+        <tr><td>log <em>g</em></td><td>0.963</td><td>0.938</td><td>0.961</td><td><strong>0.969</strong></td></tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top:24px;">
+      Under ridge FAME leads AION-1 on five of seven targets and trails by \(0.01\) on \(\Teff\) and \(\log g\);
+      under attention pooling and an MLP probe it leads on all seven. Restricted to <em>Gaia</em>, AION beats
+      FAME on every target. FAME's advantage is multimodality, not a better single-survey encoder. The other
+      comparisons show the same pattern. FAME beats DESA on every label, by \(0.24\) on age (\(0.62\) vs.
+      \(0.38\)), and with all surveys it leads SpecCLIP on six of seven targets. Even without any labels,
+      FAME-SSL still leads AION-1 on rotation period, \(v\sin i\) and activity. Hybrid pretraining then raises
+      every target, including age and activity, which enter no objective.
+    </p>
+  </div>
+</section>
+
+<!-- ── WITHHELD SURVEYS ───────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Recovering What a Missing Survey Measures</h2>
+    <p>
+      Chromospheric activity needs the Ca II H&amp;K line cores, which only LAMOST covers. \(v\sin i\) needs line
+      broadening that only APOGEE and GALAH resolve. We fine-tune FAME with modality dropout and then withhold
+      those surveys from every test star. A supervised model trained under the same dropout schedule, on the same
+      data and test stars, serves as the reference.
+    </p>
+
+    <table class="astro-table">
+      <caption>
+        \(R^2\) with all surveys (full) and with the label-bearing surveys removed from every test star (withheld).
+        43,387 test stars for activity, 33,130 for \(v\sin i\); mean of three seeds.
+      </caption>
+      <thead>
+        <tr>
+          <th></th>
+          <th>Activity, full</th>
+          <th>Activity, withheld</th>
+          <th><em>v</em> sin <em>i</em>, full</th>
+          <th><em>v</em> sin <em>i</em>, withheld</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td>Supervised</td><td>0.750</td><td>0.082</td><td>0.914</td><td>0.163</td></tr>
+        <tr><td>FAME</td><td>0.739</td><td><strong>0.533</strong></td><td>0.895</td><td><strong>0.622</strong></td></tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top:24px;">
+      With all surveys present the two models are level. Without the surveys that measure the label, the
+      supervised model retains almost nothing, while FAME recovers most of the signal and beats every remaining
+      single survey. The pretrained representation, not the training schedule, carries this capability.
+    </p>
+  </div>
+</section>
+
+<!-- ── RARE POPULATIONS ───────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Rare Populations Live in the Residual</h2>
+    <p>
+      By design, what makes a star peculiar to one survey should survive in the residual stream. We test five
+      known-peculiar populations, each against controls matched on \((\Teff,\log g,\mathrm{[Fe/H]},M_G,\varpi)\)
+      and on which surveys observed them.
+    </p>
+
+    <table class="astro-table">
+      <caption>
+        Linear-probe AUC against matched controls on held-out test stars, mean over three training seeds. The
+        residual is better than the shared stream on every population and close to the unaligned encoder features
+        \(z_i\), while being 26\(\times\) more compact (192 vs. 4,992 dimensions).
+      </caption>
+      <thead>
+        <tr><th>Population</th><th>n</th><th>shared</th><th>residual</th><th>\(z_i\)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>s-process (Ba/Sr)</td><td>61</td><td>0.42</td><td>0.57</td><td><strong>0.65</strong></td></tr>
+        <tr><td>γ Cas / Be</td><td>20</td><td>0.58</td><td><strong>0.59</strong></td><td><strong>0.59</strong></td></tr>
+        <tr><td>δ Scuti</td><td>20</td><td>0.58</td><td><strong>0.62</strong></td><td><strong>0.62</strong></td></tr>
+        <tr><td>Eclipsing binaries</td><td>79</td><td>0.87</td><td>0.92</td><td><strong>0.94</strong></td></tr>
+        <tr><td>Li-rich giants</td><td>57</td><td>0.75</td><td><strong>0.80</strong></td><td><strong>0.80</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ── GENERATION ─────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Cross-Modal Generation</h2>
+    <p>
+      A flow-matching model conditioned on FAME's latent and on \((\Teff,\log g,\mathrm{[Fe/H]})\) generates
+      APOGEE or GALAH spectra for held-out stars with that survey withheld. Compared with the same model
+      conditioned on the parameters alone, the latent lowers the error by 1 to 4%. It also reproduces a feature
+      the parameters cannot: the diffuse interstellar band, set by dust along the line of sight.
+    </p>
+    <div class="fig-block">
+      <img src="static/images/flow_dust.png" alt="Generated spectra around a diffuse interstellar band" style="max-width:640px;" />
+      <p class="fig-caption">
+        Diffuse interstellar band in generated spectra. Blue: conditioned on stellar parameters and FAME's latent
+        (the target survey excluded). Brown: conditioned on parameters alone. Black: the real spectrum. Only the
+        latent-conditioned model recovers the band; the latent carries <em>Gaia</em> extinction.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ── USING FAME ─────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Using FAME</h2>
+    <p>
+      The trained model, all six encoders, the sky split and the smoothness density are on
+      <a href="https://huggingface.co/Ilayk/FAME" target="_blank">🤗 Hugging Face</a>. Two variants are provided:
+      FAME as in the paper, and FAME without \(\Lsmooth\), for the shared-space geometry without a catalogue
+      prior.
+    </p>
+    <br/>
+    <pre class="bibtex-box">from multimodal_alignment.pretrained import load_fame
+
+model = load_fame("hf_fame/fame/best_checkpoint.pt")   # or fame_no_smooth/
+out = model(x, mask, aux=aux)   # x[m]: frozen-encoder features, mask[m]: (B,) bool, aux: (B, 13) astrometry
+out.shared_tokens["lamost"]     # (B, 64)
+out.residual_tokens["lamost"]   # (B, 192)</pre>
+    <br/>
+    <p>
+      Training, evaluation and every result in the paper can be reproduced from the
+      <a href="https://github.com/IlayMalinyak/FAME" target="_blank">GitHub repository</a>.
+    </p>
+  </div>
+</section>
+
+<!-- ── CITATION ───────────────────────────────────────────────────── -->
+<section>
+  <div class="container">
+    <h2>Citation</h2>
+    <pre class="bibtex-box">@inproceedings{kamai2027fame,
+  title     = {{FAME}: Factorized Astronomical Multimodal Embeddings},
+  author    = {Kamai, Ilay and Perets, Hagai B. and Bronstein, Alex M.},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2027}
+}</pre>
+  </div>
+</section>
+
+<!-- ── FOOTER ─────────────────────────────────────────────────────── -->
+<footer>
+  <div class="container">
+    <p>
+      <a href="https://github.com/IlayMalinyak/FAME" target="_blank">GitHub</a>
+      &nbsp;·&nbsp;
+      <a href="https://huggingface.co/Ilayk/FAME" target="_blank">HuggingFace</a>
+      &nbsp;·&nbsp;
+      Website template inspired by <a href="https://nerfies.github.io" target="_blank">Nerfies</a>
+    </p>
+  </div>
+</footer>
+
+</body>
+</html>
